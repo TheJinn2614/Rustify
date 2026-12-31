@@ -1,6 +1,12 @@
 mod db;
+mod decoder;
+mod memory;
+mod output;
+mod player;
+mod queue;
 mod scanner;
 mod tags;
+mod terminal;
 mod volume;
 
 use std::io::IsTerminal;
@@ -32,6 +38,15 @@ enum Command {
         #[arg(short, long, default_value_t = 50)]
         limit: usize,
     },
+    /// Play everything, or only the tracks matching a search
+    Play {
+        query: Vec<String>,
+        #[arg(short, long)]
+        shuffle: bool,
+        /// Starting volume, from 0 to 100
+        #[arg(short, long, default_value_t = 80, value_parser = clap::value_parser!(u8).range(..=100))]
+        volume: u8,
+    },
     /// Show a summary of the library
     Stats,
 }
@@ -48,6 +63,18 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Scan { folder } => scan(&mut library, &folder),
         Command::List { query, limit } => list(&library, &query, limit),
+        Command::Play {
+            query,
+            shuffle,
+            volume,
+        } => {
+            let (mut tracks, _) = library.search(&query, usize::MAX)?;
+            tracks.retain(|track| !track.missing);
+            anyhow::ensure!(!tracks.is_empty(), "no tracks found");
+            // Playback doesn't need the database, so free its memory.
+            drop(library);
+            terminal::play(tracks, shuffle, volume)
+        }
         Command::Stats => stats(&library),
     }
 }
@@ -99,7 +126,7 @@ fn list(library: &Library, query: &[String], limit: usize) -> Result<()> {
             tracks.len()
         );
     } else {
-        println!("{total} {}", if total == 1 { "track" } else { "tracks" });
+        println!("{}", count(total));
     }
     Ok(())
 }
@@ -147,6 +174,10 @@ fn stats(library: &Library) -> Result<()> {
         println!("  {label} [{serial}]  {count} tracks, {state}");
     }
     Ok(())
+}
+
+fn count(tracks: usize) -> String {
+    format!("{tracks} {}", if tracks == 1 { "track" } else { "tracks" })
 }
 
 /// Formats milliseconds as m:ss, or h:mm:ss from one hour up.

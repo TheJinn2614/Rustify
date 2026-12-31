@@ -87,6 +87,8 @@ pub struct Track {
     pub missing: bool,
     /// Serial of the volume holding the file.
     pub volume: String,
+    /// Path of the file on that volume.
+    pub rel_path: String,
 }
 
 pub struct Stats {
@@ -228,7 +230,8 @@ impl Library {
             .map(|i| format!(" AND instr(t.search_text, ?{i}) > 0"))
             .collect();
         let mut statement = self.conn.prepare(&format!(
-            "SELECT t.title, t.artist, t.album, t.codec, t.duration_ms, t.missing, v.serial
+            "SELECT t.title, t.artist, t.album, t.codec, t.duration_ms, t.missing,
+                    v.serial, t.rel_path
              FROM tracks t JOIN volumes v ON v.id = t.volume_id
              WHERE 1 {filter}
              ORDER BY t.artist IS NULL, t.artist COLLATE NOCASE, t.album COLLATE NOCASE,
@@ -249,6 +252,7 @@ impl Library {
                     duration_ms: row.get(4)?,
                     missing: row.get(5)?,
                     volume: row.get(6)?,
+                    rel_path: row.get(7)?,
                 });
             }
         }

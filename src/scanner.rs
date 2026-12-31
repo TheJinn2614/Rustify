@@ -153,24 +153,8 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// A silent mono WAV, small enough to build by hand.
     fn wav(samples: u32) -> Vec<u8> {
-        let data = samples * 2;
-        let mut out = Vec::new();
-        out.extend(b"RIFF");
-        out.extend((36 + data).to_le_bytes());
-        out.extend(b"WAVEfmt ");
-        out.extend(16u32.to_le_bytes());
-        out.extend(1u16.to_le_bytes());
-        out.extend(1u16.to_le_bytes());
-        out.extend(8000u32.to_le_bytes());
-        out.extend(16000u32.to_le_bytes());
-        out.extend(2u16.to_le_bytes());
-        out.extend(16u16.to_le_bytes());
-        out.extend(b"data");
-        out.extend(data.to_le_bytes());
-        out.resize(out.len() + data as usize, 0);
-        out
+        crate::decoder::tests::counting_wav(8000, samples)
     }
 
     fn counts(report: &Report) -> (usize, usize, usize, usize) {
