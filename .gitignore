@@ -1,0 +1,20 @@
+/target
+
+# Local data
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+
+# Media never belongs in git
+*.mp3
+*.flac
+*.opus
+*.ogg
+*.m4a
+*.aac
+*.wav
+
+# External tools (yt-dlp, ffmpeg, fpcalc) and temp downloads
+/bin/
+/tmp/

@@ -1,0 +1,332 @@
+//! The SQLite library. Track paths are stored relative to their volume.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{ensure, Result};
+use rusqlite::{params, Connection};
+
+use crate::tags::Metadata;
+
+/// Bump this and add a step in `migrate` whenever the tables change.
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA_V1: &str = "
+CREATE TABLE volumes (
+    id      INTEGER PRIMARY KEY,
+    serial  TEXT NOT NULL UNIQUE,
+    label   TEXT NOT NULL
+);
+
+-- Folders the user asked to index.
+CREATE TABLE roots (
+    volume_id  INTEGER NOT NULL REFERENCES volumes(id),
+    rel_path   TEXT NOT NULL,
+    PRIMARY KEY (volume_id, rel_path)
+) WITHOUT ROWID;
+
+CREATE TABLE tracks (
+    id            INTEGER PRIMARY KEY,
+    volume_id     INTEGER NOT NULL REFERENCES volumes(id),
+    rel_path      TEXT NOT NULL,
+    size          INTEGER NOT NULL,
+    mtime_ms      INTEGER NOT NULL,
+    codec         TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    artist        TEXT,
+    album         TEXT,
+    album_artist  TEXT,
+    genre         TEXT,
+    year          INTEGER,
+    track_no      INTEGER,
+    disc_no       INTEGER,
+    duration_ms   INTEGER,
+    bitrate_kbps  INTEGER,
+    sample_rate   INTEGER,
+    channels      INTEGER,
+    tagged        INTEGER NOT NULL,
+    missing       INTEGER NOT NULL DEFAULT 0,
+    added_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+    -- Lowercased by Rust, because SQLite only folds ASCII letters.
+    search_text   TEXT NOT NULL,
+    UNIQUE (volume_id, rel_path)
+);
+";
+
+pub struct Library {
+    conn: Connection,
+}
+
+pub struct KnownFile {
+    pub id: i64,
+    pub missing: bool,
+    size: i64,
+    mtime: i64,
+}
+
+impl KnownFile {
+    pub fn is_current(&self, size: i64, mtime: i64) -> bool {
+        !self.missing && self.size == size && self.mtime == mtime
+    }
+}
+
+pub struct NewTrack {
+    pub rel_path: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub meta: Metadata,
+}
+
+pub struct Track {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub codec: String,
+    pub duration_ms: Option<i64>,
+    pub missing: bool,
+    /// Serial of the volume holding the file.
+    pub volume: String,
+}
+
+pub struct Stats {
+    pub tracks: i64,
+    pub artists: i64,
+    pub albums: i64,
+    pub duration_ms: i64,
+    pub bytes: i64,
+    pub untagged: i64,
+    pub missing: i64,
+    pub codecs: Vec<(String, i64)>,
+    /// Serial, label and track count.
+    pub volumes: Vec<(String, String, i64)>,
+}
+
+impl Library {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrate(&mut conn)?;
+        Ok(Self { conn })
+    }
+
+    pub fn upsert_volume(&self, serial: &str, label: &str) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "INSERT INTO volumes (serial, label) VALUES (?1, ?2)
+             ON CONFLICT (serial) DO UPDATE SET label = excluded.label
+             RETURNING id",
+            [serial, label],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn add_root(&self, volume_id: i64, rel_path: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO roots (volume_id, rel_path) VALUES (?1, ?2)",
+            params![volume_id, rel_path],
+        )?;
+        Ok(())
+    }
+
+    /// Every indexed file below a folder, keyed by path. An empty folder means the whole volume.
+    pub fn known_files(&self, volume_id: i64, folder: &str) -> Result<HashMap<String, KnownFile>> {
+        let prefix = if folder.is_empty() {
+            String::new()
+        } else {
+            format!(r"{folder}\")
+        };
+        let mut statement = self.conn.prepare(
+            "SELECT rel_path, id, size, mtime_ms, missing FROM tracks
+             WHERE volume_id = ?1 AND substr(rel_path, 1, length(?2)) = ?2",
+        )?;
+        let rows = statement.query_map(params![volume_id, prefix], |row| {
+            let file = KnownFile {
+                id: row.get(1)?,
+                size: row.get(2)?,
+                mtime: row.get(3)?,
+                missing: row.get(4)?,
+            };
+            Ok((row.get(0)?, file))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds tracks, or refreshes them in place so their ID and added date are kept.
+    pub fn save_tracks(&mut self, volume_id: i64, tracks: &[NewTrack]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut statement = tx.prepare_cached(
+                "INSERT INTO tracks (
+                    volume_id, rel_path, size, mtime_ms, codec, title, artist, album,
+                    album_artist, genre, year, track_no, disc_no, duration_ms,
+                    bitrate_kbps, sample_rate, channels, tagged, search_text
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                           ?15, ?16, ?17, ?18, ?19)
+                 ON CONFLICT (volume_id, rel_path) DO UPDATE SET
+                    size = excluded.size, mtime_ms = excluded.mtime_ms,
+                    codec = excluded.codec, title = excluded.title,
+                    artist = excluded.artist, album = excluded.album,
+                    album_artist = excluded.album_artist, genre = excluded.genre,
+                    year = excluded.year, track_no = excluded.track_no,
+                    disc_no = excluded.disc_no, duration_ms = excluded.duration_ms,
+                    bitrate_kbps = excluded.bitrate_kbps,
+                    sample_rate = excluded.sample_rate, channels = excluded.channels,
+                    tagged = excluded.tagged, search_text = excluded.search_text,
+                    missing = 0",
+            )?;
+            for track in tracks {
+                let meta = &track.meta;
+                statement.execute(params![
+                    volume_id,
+                    track.rel_path,
+                    track.size,
+                    track.mtime,
+                    meta.codec,
+                    meta.title,
+                    meta.artist,
+                    meta.album,
+                    meta.album_artist,
+                    meta.genre,
+                    meta.year,
+                    meta.track_no,
+                    meta.disc_no,
+                    meta.duration_ms,
+                    meta.bitrate_kbps,
+                    meta.sample_rate,
+                    meta.channels,
+                    meta.tagged,
+                    search_text(track),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn mark_missing(&mut self, ids: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut statement = tx.prepare("UPDATE tracks SET missing = 1 WHERE id = ?1")?;
+            for id in ids {
+                statement.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Finds tracks containing every word. Returns up to `limit` of them and the full count.
+    pub fn search(&self, words: &[String], limit: usize) -> Result<(Vec<Track>, usize)> {
+        let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+        let filter: String = (1..=words.len())
+            .map(|i| format!(" AND instr(t.search_text, ?{i}) > 0"))
+            .collect();
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT t.title, t.artist, t.album, t.codec, t.duration_ms, t.missing, v.serial
+             FROM tracks t JOIN volumes v ON v.id = t.volume_id
+             WHERE 1 {filter}
+             ORDER BY t.artist IS NULL, t.artist COLLATE NOCASE, t.album COLLATE NOCASE,
+                      t.disc_no, t.track_no, t.title COLLATE NOCASE"
+        ))?;
+        let mut rows = statement.query(rusqlite::params_from_iter(&words))?;
+
+        let mut tracks = Vec::new();
+        let mut total = 0;
+        while let Some(row) = rows.next()? {
+            total += 1;
+            if tracks.len() < limit {
+                tracks.push(Track {
+                    title: row.get(0)?,
+                    artist: row.get(1)?,
+                    album: row.get(2)?,
+                    codec: row.get(3)?,
+                    duration_ms: row.get(4)?,
+                    missing: row.get(5)?,
+                    volume: row.get(6)?,
+                });
+            }
+        }
+        Ok((tracks, total))
+    }
+
+    pub fn stats(&self) -> Result<Stats> {
+        let mut codecs = self.conn.prepare(
+            "SELECT codec, count(*) FROM tracks WHERE missing = 0
+             GROUP BY codec ORDER BY count(*) DESC",
+        )?;
+        let mut volumes = self.conn.prepare(
+            "SELECT v.serial, v.label, count(t.id) FROM volumes v
+             LEFT JOIN tracks t ON t.volume_id = v.id AND t.missing = 0
+             GROUP BY v.id ORDER BY count(t.id) DESC",
+        )?;
+        let mut stats = self.conn.query_row(
+            "SELECT count(*), count(DISTINCT artist),
+                    (SELECT count(*) FROM (
+                        SELECT DISTINCT coalesce(album_artist, artist), album FROM tracks
+                        WHERE missing = 0 AND album IS NOT NULL)),
+                    coalesce(sum(duration_ms), 0), coalesce(sum(size), 0),
+                    coalesce(sum(NOT tagged), 0),
+                    (SELECT count(*) FROM tracks WHERE missing = 1)
+             FROM tracks WHERE missing = 0",
+            [],
+            |row| {
+                Ok(Stats {
+                    tracks: row.get(0)?,
+                    artists: row.get(1)?,
+                    albums: row.get(2)?,
+                    duration_ms: row.get(3)?,
+                    bytes: row.get(4)?,
+                    untagged: row.get(5)?,
+                    missing: row.get(6)?,
+                    codecs: Vec::new(),
+                    volumes: Vec::new(),
+                })
+            },
+        )?;
+        stats.codecs = codecs
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        stats.volumes = volumes
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(stats)
+    }
+}
+
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(
+        version <= SCHEMA_VERSION,
+        "this library was made by a newer version of rustify"
+    );
+    if version < 1 {
+        tx.execute_batch(SCHEMA_V1)?;
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn search_text(track: &NewTrack) -> String {
+    let meta = &track.meta;
+    let file_name = track.rel_path.rsplit('\\').next().unwrap_or_default();
+    [
+        Some(meta.title.as_str()),
+        meta.artist.as_deref(),
+        meta.album.as_deref(),
+        meta.album_artist.as_deref(),
+        Some(file_name),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n")
+    .to_lowercase()
+}
