@@ -1,0 +1,332 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, Card, Page, RepeatMode } from "state.slint";
+import { Glass, Label, Icon, IconButton, Cover, Bar, NowPlaying } from "widgets.slint";
+
+component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <string> section;
+    private property <bool> active: App.section == root.section;
+    height: 38px;
+    border-radius: Theme.small-radius;
+    background: root.active ? Theme.fill-hover : touch.has-hover ? Theme.fill : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { App.open(root.section); }
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Icon { source: root.icon; tint: root.active ? Theme.accent : touch.has-hover ? Theme.text : Theme.muted; }
+        }
+        Label {
+            text: root.text;
+            font-size: 14px;
+            font-weight: root.active ? 600 : 500;
+            color: root.active || touch.has-hover ? Theme.text : Theme.muted;
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { App.open(root.section); } }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 28px;
+    width: label.preferred-width + 24px;
+    border-radius: 14px;
+    background: root.selected ? Theme.text.with-alpha(0.92) : touch.has-hover ? Theme.fill-hover : Theme.fill;
+    animate background { duration: Theme.quick; }
+    label := Label {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        overflow: clip;
+        color: root.selected ? Theme.base : Theme.text;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component LibraryItem inherits Rectangle {
+    in property <Card> card;
+    private property <bool> active: App.section == root.card.key;
+    height: 54px;
+    Rectangle {
+        width: parent.width - 8px;
+        x: 0;
+        height: 50px;
+        border-radius: Theme.small-radius;
+        background: root.active ? Theme.fill-hover : touch.has-hover ? Theme.fill : transparent;
+        animate background { duration: Theme.quick; }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { App.open(root.card.key); } }
+        HorizontalLayout {
+            padding: 6px;
+            spacing: 11px;
+            Cover {
+                width: 38px;
+                source: root.card.cover;
+                seed: root.card.seed;
+                border-radius: App.show-albums ? Theme.small-radius * 0.8 : 19px;
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Label { text: root.card.title; font-weight: 600; color: root.active ? Theme.accent : Theme.text; }
+                Label { text: root.card.subtitle; font-size: 12px; color: Theme.muted; }
+            }
+        }
+    }
+}
+
+export component Sidebar inherits Glass {
+    VerticalLayout {
+        padding: 12px;
+        padding-top: 14px;
+        spacing: 3px;
+        NavItem { icon: @image-url("icons/house.svg"); text: "Home"; section: "home"; }
+        NavItem { icon: @image-url("icons/music.svg"); text: "All songs"; section: "songs"; }
+        NavItem { icon: @image-url("icons/heart.svg"); text: "Liked Songs"; section: "liked"; }
+        NavItem { icon: @image-url("icons/history.svg"); text: "Recently played"; section: "recent"; }
+
+        Rectangle { height: 16px; Rectangle { height: 1px; background: Theme.edge; } }
+
+        HorizontalLayout {
+            height: 40px;
+            padding-left: 6px;
+            padding-bottom: 8px;
+            alignment: start;
+            spacing: 8px;
+            Chip { text: "Artists"; selected: !App.show-albums; clicked => { App.show-library(false); } }
+            Chip { text: "Albums"; selected: App.show-albums; clicked => { App.show-library(true); } }
+        }
+
+        ListView {
+            vertical-stretch: 1;
+            for card in App.library: LibraryItem { width: parent.width; card: card; }
+        }
+
+        Rectangle { height: 10px; Rectangle { height: 1px; background: Theme.edge; } }
+        NavItem { icon: @image-url("icons/palette.svg"); text: "Themes & settings"; section: "settings"; }
+    }
+}
+
+export component SearchBox inherits Rectangle {
+    /// Escape was pressed, so the keyboard should go back to the player.
+    callback left();
+    public function start-typing() {
+        input.focus();
+        input.select-all();
+    }
+    height: 42px;
+    border-radius: 21px;
+    background: input.has-focus ? Theme.fill-hover : Theme.glass;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent.with-alpha(0.7) : Theme.edge;
+    animate background, border-color { duration: Theme.quick; }
+    TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 6px;
+        spacing: 11px;
+        VerticalLayout { alignment: center; Icon { source: @image-url("icons/search.svg"); size: 17px; tint: Theme.muted; } }
+        Rectangle {
+            if App.query == "": Label { x: 0; text: "Search songs, artists and albums"; color: Theme.muted; }
+            input := TextInput {
+                text <=> App.query;
+                color: Theme.text;
+                font-family: Theme.font;
+                font-size: 14px;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.on-accent;
+                edited => { App.search(self.text); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.left();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+        if App.query != "": VerticalLayout {
+            alignment: center;
+            IconButton { width: 30px; height: 30px; icon: @image-url("icons/x.svg"); icon-size: 15px; label: "Clear"; clicked => { App.query = ""; App.search(""); } }
+        }
+    }
+}
+
+export component PlayerBar inherits Glass {
+    floating: true;
+    height: 84px;
+    border-radius: min(Theme.radius * 1.3, 30px);
+
+    private property <bool> roomy: root.width > 640px;
+    private property <length> side: root.width * (root.roomy ? 0.29 : 0.34);
+
+    Rectangle {
+        x: 12px;
+        width: root.side;
+        HorizontalLayout {
+            spacing: 13px;
+            VerticalLayout {
+                alignment: center;
+                width: 60px;
+                Rectangle {
+                    height: 60px;
+                    background: Theme.base;
+                    border-radius: min(Theme.radius, 18px);
+                    drop-shadow-blur: 14px;
+                    drop-shadow-color: #00000060;
+                    Cover {
+                        source: App.cover;
+                        seed: App.current.id * 47;
+                        border-radius: min(Theme.radius, 18px);
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                horizontal-stretch: 1;
+                Label { text: App.has-track ? App.current.title : "Rustify"; font-size: 14px; font-weight: 600; }
+                Label { text: App.has-track ? App.current.artist : "Nothing playing"; font-size: 12px; color: Theme.muted; }
+            }
+            if App.has-track && root.roomy: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: App.current.liked ? @image-url("icons/heart-fill.svg") : @image-url("icons/heart.svg");
+                    active: App.current.liked;
+                    label: App.current.liked ? "Remove from Liked Songs" : "Add to Liked Songs";
+                    clicked => { App.toggle-like(App.current.id); }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        width: root.width - 2 * root.side - 48px;
+        alignment: center;
+        spacing: 1px;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            if root.roomy: IconButton { y: 3px; icon: @image-url("icons/shuffle.svg"); icon-size: 17px; active: App.shuffled; label: "Shuffle"; clicked => { App.toggle-shuffle(); } }
+            IconButton { y: 3px; icon: @image-url("icons/skip-back-fill.svg"); label: "Previous"; enabled: App.has-track; clicked => { App.previous(); } }
+            Rectangle {
+                width: 42px;
+                height: 42px;
+                border-radius: 21px;
+                background: play.has-hover ? Theme.accent.brighter(12%) : Theme.accent;
+                drop-shadow-blur: 16px;
+                drop-shadow-color: Theme.accent.with-alpha(0.4);
+                accessible-role: button;
+                accessible-label: App.playing ? "Pause" : "Play";
+                accessible-action-default => { App.toggle-play(); }
+                animate background { duration: Theme.quick; }
+                Icon {
+                    x: (parent.width - self.width) / 2 + (App.playing ? 0px : 1px);
+                    source: App.playing ? @image-url("icons/pause-fill.svg") : @image-url("icons/play-fill.svg");
+                    size: play.pressed ? 16px : 18px;
+                    tint: Theme.on-accent;
+                }
+                play := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
+            }
+            IconButton { y: 3px; icon: @image-url("icons/skip-forward-fill.svg"); label: "Next"; enabled: App.has-track; clicked => { App.next(); } }
+            if root.roomy: IconButton {
+                y: 3px;
+                icon: App.repeat == RepeatMode.one ? @image-url("icons/repeat-1.svg") : @image-url("icons/repeat.svg");
+                icon-size: 17px;
+                active: App.repeat != RepeatMode.off;
+                label: App.repeat == RepeatMode.off ? "Repeat" : App.repeat == RepeatMode.all ? "Repeating all" : "Repeating this song";
+                clicked => { App.cycle-repeat(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            height: 20px;
+            Label { width: 42px; horizontal-alignment: right; font-size: 11px; color: Theme.muted; text: App.position; }
+            VerticalLayout {
+                alignment: center;
+                Bar {
+                    label: "Position";
+                    value: App.progress;
+                    released(value) => { App.seek(value); }
+                }
+            }
+            Label { width: 42px; font-size: 11px; color: Theme.muted; text: App.length; }
+        }
+    }
+
+    Rectangle {
+        x: root.width - self.width - 16px;
+        width: root.side;
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            VerticalLayout {
+                alignment: center;
+                IconButton { icon: @image-url("icons/list-music.svg"); active: App.queue-open; label: "Queue"; clicked => { App.queue-open = !App.queue-open; } }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: App.volume == 0 ? @image-url("icons/volume-x.svg") : App.volume < 0.5 ? @image-url("icons/volume-1.svg") : @image-url("icons/volume-2.svg");
+                    label: App.volume == 0 ? "Unmute" : "Mute";
+                    clicked => { App.toggle-mute(); }
+                }
+            }
+            if root.roomy: VerticalLayout {
+                alignment: center;
+                width: min(104px, root.width * 0.12);
+                Bar { label: "Volume"; value: App.volume; moved(value) => { App.set-volume(value); } }
+            }
+        }
+    }
+}
+
+export component QueuePanel inherits Glass {
+    floating: true;
+    VerticalLayout {
+        padding: 16px;
+        padding-right: 8px;
+        spacing: 10px;
+        HorizontalLayout {
+            height: 32px;
+            padding-right: 6px;
+            Label { text: "Up next"; font-family: Theme.display-font; font-size: 18px; font-weight: 700; }
+            IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.queue-open = false; } }
+        }
+        if App.queue.length == 0: Label { text: "Nothing queued"; color: Theme.muted; vertical-stretch: 1; vertical-alignment: top; }
+        if App.queue.length > 0: ListView {
+            vertical-stretch: 1;
+            for song in App.queue: Rectangle {
+                height: 52px;
+                Rectangle {
+                    x: 0;
+                    width: parent.width - 10px;
+                    height: 50px;
+                    border-radius: Theme.small-radius;
+                    background: touch.has-hover ? Theme.fill-hover : transparent;
+                    animate background { duration: Theme.quick; }
+                    touch := TouchArea { mouse-cursor: pointer; clicked => { App.jump-to(song.index); } }
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: 11px;
+                        Cover { width: 38px; source: song.cover; seed: song.id * 47; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Label { text: song.title; font-weight: 600; }
+                            Label { text: song.artist; font-size: 12px; color: Theme.muted; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

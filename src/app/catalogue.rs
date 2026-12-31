@@ -1,0 +1,347 @@
+//! The library in memory, and the ways it can be grouped and searched.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+
+use super::models::CardItem;
+use crate::db::{Library, Track};
+
+const SHELF: usize = 12;
+
+pub struct Catalogue {
+    tracks: Arc<Vec<Track>>,
+    by_id: HashMap<i64, usize>,
+    /// Everyone with a song of their own, lowercase.
+    solo: HashSet<String>,
+    artists: Vec<CardItem>,
+    albums: Vec<CardItem>,
+}
+
+impl Catalogue {
+    pub fn load(library: &Library) -> Result<Self> {
+        let (mut tracks, _) = library.search(&[], usize::MAX)?;
+        tracks.retain(|track| !track.missing);
+        Ok(Self::new(tracks))
+    }
+
+    fn new(tracks: Vec<Track>) -> Self {
+        let solo = tracks
+            .iter()
+            .filter_map(|track| track.artist.as_deref())
+            .filter(|artist| !artist.contains(", "))
+            .map(str::to_lowercase)
+            .collect();
+        let mut catalogue = Self {
+            by_id: tracks
+                .iter()
+                .enumerate()
+                .map(|(i, track)| (track.id, i))
+                .collect(),
+            tracks: Arc::new(tracks),
+            solo,
+            artists: Vec::new(),
+            albums: Vec::new(),
+        };
+        catalogue.artists = catalogue.group_artists();
+        catalogue.albums = catalogue.group_albums();
+        catalogue
+    }
+
+    pub fn tracks(&self) -> &Arc<Vec<Track>> {
+        &self.tracks
+    }
+
+    pub fn artists(&self) -> &[CardItem] {
+        &self.artists
+    }
+
+    pub fn albums(&self) -> &[CardItem] {
+        &self.albums
+    }
+
+    pub fn index_of(&self, id: i64) -> Option<usize> {
+        self.by_id.get(&id).copied()
+    }
+
+    pub fn get(&self, id: i64) -> Option<&Track> {
+        self.tracks.get(self.index_of(id)?)
+    }
+
+    pub fn set_liked(&mut self, id: i64, liked: bool) {
+        if let Some(index) = self.index_of(id) {
+            Arc::make_mut(&mut self.tracks)[index].liked_at = liked.then(now);
+        }
+    }
+
+    pub fn mark_played(&mut self, id: i64) {
+        if let Some(index) = self.index_of(id) {
+            Arc::make_mut(&mut self.tracks)[index].played_at = Some(now());
+        }
+    }
+
+    /// The tracks behind a sidebar entry or card, in playing order.
+    pub fn tracks_for(&self, section: &str) -> Vec<usize> {
+        match section.split_once(':') {
+            Some(("artist", name)) => {
+                let name = name.to_lowercase();
+                self.filter(|track| {
+                    self.artists_of(track)
+                        .iter()
+                        .any(|artist| artist.to_lowercase() == name)
+                })
+            }
+            Some(("album", _)) => self.filter(|track| album_key(track).as_deref() == Some(section)),
+            _ => match section {
+                "liked" => self.newest(|track| track.liked_at),
+                "recent" => self.newest(|track| track.played_at),
+                _ => (0..self.tracks.len()).collect(),
+            },
+        }
+    }
+
+    /// Recently played songs, topped up with recently added ones.
+    pub fn jump_back_in(&self) -> Vec<usize> {
+        let mut shelf = self.newest(|track| track.played_at);
+        shelf.truncate(SHELF);
+        for index in self.newest(|track| Some((track.added_at, track.mtime))) {
+            if shelf.len() >= SHELF {
+                break;
+            }
+            if !shelf.contains(&index) {
+                shelf.push(index);
+            }
+        }
+        shelf
+    }
+
+    /// Songs containing every word, with matching titles first.
+    pub fn search(&self, query: &str) -> Vec<usize> {
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut found: Vec<(u8, usize)> = Vec::new();
+        for (index, track) in self.tracks.iter().enumerate() {
+            let title = track.title.to_lowercase();
+            let rest =
+                [&track.artist, &track.album].map(|t| t.as_deref().unwrap_or("").to_lowercase());
+            let matches =
+                |word: &&str| title.contains(word) || rest.iter().any(|t| t.contains(word));
+            if words.iter().all(matches) {
+                let rank = match title.find(query.trim()) {
+                    Some(0) => 0,
+                    Some(_) => 1,
+                    None => 2,
+                };
+                found.push((rank, index));
+            }
+        }
+        found.sort();
+        found.into_iter().map(|(_, index)| index).collect()
+    }
+
+    pub fn artist_key(&self, id: i64) -> Option<String> {
+        let artists = self.artists_of(self.get(id)?);
+        Some(format!("artist:{}", artists.first()?))
+    }
+
+    pub fn album_key_of(&self, id: i64) -> Option<String> {
+        album_key(self.get(id)?)
+    }
+
+    /// Splits "A, B" when at least one of them is known on their own, so names that contain a
+    /// comma stay whole.
+    fn artists_of<'a>(&self, track: &'a Track) -> Vec<&'a str> {
+        let Some(artist) = track.artist.as_deref() else {
+            return Vec::new();
+        };
+        let parts: Vec<&str> = artist.split(", ").map(str::trim).collect();
+        if parts
+            .iter()
+            .any(|part| self.solo.contains(&part.to_lowercase()))
+        {
+            parts
+        } else {
+            vec![artist]
+        }
+    }
+
+    fn filter(&self, keep: impl Fn(&Track) -> bool) -> Vec<usize> {
+        (0..self.tracks.len())
+            .filter(|&i| keep(&self.tracks[i]))
+            .collect()
+    }
+
+    fn newest<T: Ord>(&self, when: impl Fn(&Track) -> Option<T>) -> Vec<usize> {
+        let mut dated: Vec<_> = (0..self.tracks.len())
+            .filter_map(|i| Some((when(&self.tracks[i])?, i)))
+            .collect();
+        dated.sort_by(|a, b| b.cmp(a));
+        dated.into_iter().map(|(_, i)| i).collect()
+    }
+
+    fn group_artists(&self) -> Vec<CardItem> {
+        let mut groups: BTreeMap<String, (&str, Vec<usize>)> = BTreeMap::new();
+        for (index, track) in self.tracks.iter().enumerate() {
+            for artist in self.artists_of(track) {
+                let group = groups.entry(artist.to_lowercase());
+                group.or_insert_with(|| (artist, Vec::new())).1.push(index);
+            }
+        }
+        let mut groups: Vec<_> = groups.into_values().collect();
+        // Stable, so equal counts stay in alphabetical order.
+        groups.sort_by_key(|(_, songs)| std::cmp::Reverse(songs.len()));
+        let card = |(name, songs): (&str, Vec<usize>)| {
+            self.card(
+                format!("artist:{name}"),
+                name,
+                crate::count(songs.len()),
+                songs[0],
+            )
+        };
+        groups.into_iter().map(card).collect()
+    }
+
+    /// Only albums with more than one song here, since singles would bury them.
+    fn group_albums(&self) -> Vec<CardItem> {
+        let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (index, track) in self.tracks.iter().enumerate() {
+            if let Some(key) = album_key(track) {
+                groups.entry(key).or_default().push(index);
+            }
+        }
+        let card = |(key, songs): (String, Vec<usize>)| {
+            let first = &self.tracks[songs[0]];
+            let by = first.album_artist.as_deref().unwrap_or(artist_name(first));
+            let subtitle = format!("{by}, {}", crate::count(songs.len()));
+            self.card(
+                key,
+                first.album.as_deref().unwrap_or_default(),
+                subtitle,
+                songs[0],
+            )
+        };
+        groups
+            .into_iter()
+            .filter(|(_, songs)| songs.len() > 1)
+            .map(card)
+            .collect()
+    }
+
+    fn card(&self, key: String, title: &str, subtitle: String, cover: usize) -> CardItem {
+        CardItem {
+            seed: super::seed(&key),
+            key,
+            title: title.into(),
+            subtitle,
+            cover: Some(self.tracks[cover].clone()),
+        }
+    }
+}
+
+pub fn artist_name(track: &Track) -> &str {
+    track.artist.as_deref().unwrap_or("Unknown artist")
+}
+
+fn album_key(track: &Track) -> Option<String> {
+    let album = track.album.as_deref()?.to_lowercase();
+    let by = track
+        .album_artist
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
+    Some(format!("album:{album}\u{1f}{by}"))
+}
+
+/// For example "150 songs, 2 hr 53 min".
+pub fn summary<'a>(tracks: impl Iterator<Item = &'a Track>) -> String {
+    let (mut count, mut length) = (0, 0);
+    for track in tracks {
+        count += 1;
+        length += track.duration_ms.unwrap_or(0);
+    }
+    let songs = if count == 1 { "song" } else { "songs" };
+    let minutes = (length + 30_000) / 60_000;
+    match (count, minutes / 60) {
+        (0, _) => "No songs".into(),
+        (_, 0) => format!("{count} {songs}, {minutes} min"),
+        (_, hours) => format!("{count} {songs}, {hours} hr {} min", minutes % 60),
+    }
+}
+
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |time| time.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: i64, title: &str, artist: &str, album: &str) -> Track {
+        Track {
+            id,
+            title: title.into(),
+            artist: Some(artist.into()),
+            album: Some(album.into()),
+            album_artist: None,
+            codec: "mp3".into(),
+            duration_ms: Some(60_000),
+            missing: false,
+            volume: String::new(),
+            rel_path: String::new(),
+            mtime: 0,
+            added_at: id,
+            liked_at: None,
+            played_at: None,
+        }
+    }
+
+    fn catalogue() -> Catalogue {
+        Catalogue::new(vec![
+            track(1, "angel", "wifi", "angel"),
+            track(2, "be nice", "helen, stacy", "Lovefool"),
+            track(3, "that girl", "Helen", "lovefool"),
+            track(4, "See You Again", "Tyler, The Creator", "Flower Boy"),
+        ])
+    }
+
+    #[test]
+    fn groups_artists_and_albums() {
+        let catalogue = catalogue();
+        let names: Vec<_> = catalogue
+            .artists()
+            .iter()
+            .map(|a| a.title.as_str())
+            .collect();
+        assert_eq!(names, ["helen", "stacy", "Tyler, The Creator", "wifi"]);
+        assert_eq!(catalogue.tracks_for("artist:helen"), [1, 2]);
+
+        // Singles are left out, and upper and lower case are the same album.
+        assert_eq!(catalogue.albums().len(), 1);
+        assert_eq!(catalogue.tracks_for(&catalogue.albums()[0].key), [1, 2]);
+    }
+
+    #[test]
+    fn searches_and_ranks() {
+        let catalogue = catalogue();
+        // A title that starts with the query, then titles containing it, then the rest.
+        assert_eq!(catalogue.search("a"), [0, 2, 3, 1]);
+        assert_eq!(catalogue.search("HELEN girl"), [2]);
+        assert!(catalogue.search("nothing like this").is_empty());
+    }
+
+    #[test]
+    fn remembers_likes_and_plays() {
+        let mut catalogue = catalogue();
+        catalogue.set_liked(3, true);
+        assert_eq!(catalogue.tracks_for("liked"), [2]);
+        catalogue.set_liked(3, false);
+        assert!(catalogue.tracks_for("liked").is_empty());
+
+        // Played first, then the newest additions.
+        catalogue.mark_played(1);
+        assert_eq!(catalogue.jump_back_in(), [0, 3, 2, 1]);
+    }
+}

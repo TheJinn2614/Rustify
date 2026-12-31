@@ -9,11 +9,12 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use symphonia::core::io::MediaSource;
 
 use crate::db::Track;
 use crate::decoder::Decoder;
-use crate::output::Output;
+use crate::output::{Output, Tap};
 use crate::queue::Queue;
 use crate::volume;
 
@@ -30,60 +31,100 @@ const RESTART_AFTER: Duration = Duration::from_secs(3);
 const DEVICE_RETRY: Duration = Duration::from_secs(1);
 
 pub enum Command {
+    /// Replaces the queue. Starts at `start`, or anywhere when shuffled without one.
+    Play {
+        tracks: Vec<Track>,
+        start: Option<usize>,
+        shuffled: bool,
+        paused: bool,
+    },
+    /// Plays a track right after the current one.
+    PlayNext(Box<Track>),
+    /// Jumps to a track by its index in the queue's track list.
+    JumpTo(usize),
     TogglePause,
     Next,
     Previous,
     /// Moves by this many seconds.
     SeekBy(i64),
+    SeekTo(Duration),
     /// From 0 to 100.
     SetVolume(u8),
     ToggleShuffle,
+    SetRepeat(Repeat),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
+    /// Nothing has been queued yet.
+    Idle,
     Loading,
     Playing,
     Paused,
     Finished,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Status {
     pub state: State,
-    /// Index into the list of tracks given to `Player::start`.
+    pub tracks: Arc<Vec<Track>>,
+    /// Index into `tracks`.
     pub track: usize,
     pub position: Duration,
+    /// Indexes of the tracks that play next.
+    pub upcoming: Arc<Vec<usize>>,
     pub shuffled: bool,
+    pub repeat: Repeat,
     pub volume: u8,
     /// Problems since the last time the status was read.
     pub messages: Vec<String>,
 }
 
+impl Status {
+    pub fn current(&self) -> Option<&Track> {
+        self.tracks.get(self.track)
+    }
+}
+
 pub struct Player {
     events: Sender<Event>,
     status: Arc<Mutex<Status>>,
+    tap: Arc<Tap>,
 }
 
 impl Player {
-    /// Starts playing `tracks`, which must not be empty.
-    pub fn start(tracks: Arc<Vec<Track>>, shuffled: bool, volume: u8) -> Self {
-        let queue = Queue::new(tracks.len(), shuffled);
-        let first = queue.current();
+    /// `on_change` runs on the engine's thread whenever anything but the position changed.
+    pub fn new(volume: u8, on_change: impl Fn() + Send + 'static) -> Self {
         let status = Arc::new(Mutex::new(Status {
-            state: State::Loading,
-            track: first,
+            state: State::Idle,
+            tracks: Arc::default(),
+            track: 0,
             position: Duration::ZERO,
-            shuffled,
+            upcoming: Arc::default(),
+            shuffled: false,
+            repeat: Repeat::Off,
             volume,
             messages: Vec::new(),
         }));
+        let tap = Arc::<Tap>::default();
         let (events, inbox) = channel();
         let mut engine = Engine {
-            tracks,
-            queue,
+            tracks: Arc::default(),
+            queue: Queue::new(0, None, false),
+            repeat: Repeat::Off,
             events: events.clone(),
             status: status.clone(),
+            on_change: Box::new(on_change),
+            tap: tap.clone(),
             output: None,
             output_id: 0,
             retry_output_at: None,
@@ -92,18 +133,31 @@ impl Player {
             ready: None,
             loading: None,
             failed_preload: None,
+            generation: 0,
             failures: 0,
             marks: VecDeque::new(),
-            origin: (first, Duration::ZERO),
+            origin: (0, Duration::ZERO),
             paused: false,
-            finished: false,
+            finished: true,
+            jumped: false,
             volume,
         };
-        std::thread::spawn(move || {
-            engine.go_to(first, Duration::ZERO);
-            engine.run(inbox);
-        });
-        Self { events, status }
+        std::thread::spawn(move || engine.run(inbox));
+        Self {
+            events,
+            status,
+            tap,
+        }
+    }
+
+    /// Cheaper than the whole status, for progress bars.
+    pub fn position(&self) -> Duration {
+        self.status.lock().unwrap().position
+    }
+
+    /// What is coming out of the speakers right now.
+    pub fn tap(&self) -> &Tap {
+        &self.tap
     }
 
     pub fn send(&self, command: Command) {
@@ -128,7 +182,7 @@ impl Drop for Player {
 
 enum Event {
     Command(Command),
-    Loaded(usize, Result<Box<dyn MediaSource>, LoadError>),
+    Loaded(u64, usize, Result<Box<dyn MediaSource>, LoadError>),
     /// The output with this ID stopped working.
     OutputLost(u64),
     Quit,
@@ -160,8 +214,11 @@ struct Mark {
 struct Engine {
     tracks: Arc<Vec<Track>>,
     queue: Queue,
+    repeat: Repeat,
     events: Sender<Event>,
     status: Arc<Mutex<Status>>,
+    on_change: Box<dyn Fn() + Send>,
+    tap: Arc<Tap>,
 
     output: Option<Output>,
     output_id: u64,
@@ -173,6 +230,8 @@ struct Engine {
     ready: Option<(usize, Box<dyn MediaSource>)>,
     loading: Option<usize>,
     failed_preload: Option<usize>,
+    /// Goes up with every new queue, to tell late loads for an old one apart.
+    generation: u64,
     /// Tracks in a row that could not be played.
     failures: usize,
 
@@ -181,6 +240,8 @@ struct Engine {
     origin: (usize, Duration),
     paused: bool,
     finished: bool,
+    /// The position changed by other means than playing.
+    jumped: bool,
     volume: u8,
 }
 
@@ -192,14 +253,18 @@ impl Engine {
             self.publish();
 
             // Paused or done, there is nothing to do until something happens.
-            let event = if self.paused || self.status.lock().unwrap().state == State::Finished {
+            let state = self.status.lock().unwrap().state;
+            let event = if matches!(state, State::Idle | State::Paused | State::Finished) {
                 inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
                 inbox.recv_timeout(TICK)
             };
             match event {
                 Ok(Event::Command(command)) => self.command(command),
-                Ok(Event::Loaded(track, result)) => self.loaded(track, result),
+                Ok(Event::Loaded(generation, track, result)) if generation == self.generation => {
+                    self.loaded(track, result)
+                }
+                Ok(Event::Loaded(..)) => {}
                 Ok(Event::OutputLost(id)) if id == self.output_id => self.reopen_output(),
                 Ok(Event::OutputLost(_)) | Err(RecvTimeoutError::Timeout) => {}
                 Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => break,
@@ -211,8 +276,55 @@ impl Engine {
     }
 
     fn command(&mut self, command: Command) {
+        let command = match command {
+            Command::Play {
+                tracks,
+                start,
+                shuffled,
+                paused,
+            } => {
+                self.play(tracks, start, shuffled, paused);
+                return;
+            }
+            Command::SetVolume(volume) => {
+                self.volume = volume.min(100);
+                if let Some(output) = &self.output {
+                    output.set_volume(gain(self.volume));
+                }
+                return;
+            }
+            Command::SetRepeat(repeat) => {
+                self.repeat = repeat;
+                return;
+            }
+            // Everything else needs a queue.
+            _ if self.tracks.is_empty() => return,
+            command => command,
+        };
+
         let (track, position) = self.heard();
         match command {
+            Command::Play { .. } | Command::SetVolume(_) | Command::SetRepeat(_) => {}
+            Command::PlayNext(next) => {
+                self.queue.set_current(track);
+                let tracks = Arc::make_mut(&mut self.tracks);
+                tracks.push(*next);
+                self.queue.insert_next(tracks.len() - 1);
+                if self.deck.as_ref().is_some_and(|deck| deck.track != track) {
+                    self.go_to(track, position);
+                }
+            }
+            Command::JumpTo(target) => {
+                if target < self.tracks.len() {
+                    self.go_to(target, Duration::ZERO);
+                    self.unpause();
+                }
+            }
+            // At the end of the queue, play starts the last track again.
+            Command::TogglePause if self.finished && self.deck.is_none() => {
+                self.go_to(track, Duration::ZERO);
+                self.unpause();
+            }
             Command::TogglePause => {
                 self.paused = !self.paused;
                 let result = match &self.output {
@@ -226,8 +338,11 @@ impl Engine {
             }
             Command::Next => {
                 self.queue.set_current(track);
-                match self.queue.next() {
-                    Some(next) => self.go_to(next, Duration::ZERO),
+                match self.following() {
+                    Some(next) => {
+                        self.go_to(next, Duration::ZERO);
+                        self.unpause();
+                    }
                     None => self.finish(),
                 }
             }
@@ -238,6 +353,7 @@ impl Engine {
                     _ => track,
                 };
                 self.go_to(target, Duration::ZERO);
+                self.unpause();
             }
             Command::SeekBy(seconds) => {
                 let step = Duration::from_secs(seconds.unsigned_abs());
@@ -246,17 +362,14 @@ impl Engine {
                 } else {
                     position + step
                 };
+                self.command(Command::SeekTo(target));
+            }
+            Command::SeekTo(target) => {
                 let length = self.tracks[track].duration_ms;
                 if length.is_some_and(|ms| target.as_millis() as i64 >= ms) {
                     self.command(Command::Next);
                 } else {
                     self.go_to(track, target);
-                }
-            }
-            Command::SetVolume(volume) => {
-                self.volume = volume.min(100);
-                if let Some(output) = &self.output {
-                    output.set_volume(gain(self.volume));
                 }
             }
             Command::ToggleShuffle => {
@@ -270,6 +383,48 @@ impl Engine {
         }
     }
 
+    fn play(&mut self, tracks: Vec<Track>, start: Option<usize>, shuffled: bool, paused: bool) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.tracks = Arc::new(tracks);
+        self.queue = Queue::new(self.tracks.len(), start, shuffled);
+        // Indexes now mean different tracks, so nothing loaded can be reused.
+        self.deck = None;
+        self.ready = None;
+        self.loading = None;
+        self.failed_preload = None;
+        self.failures = 0;
+        self.generation += 1;
+        self.go_to(self.queue.current(), Duration::ZERO);
+        if paused {
+            self.paused = true;
+            if let Some(output) = &self.output {
+                let _ = output.pause();
+            }
+        } else {
+            self.unpause();
+        }
+    }
+
+    fn unpause(&mut self) {
+        if std::mem::take(&mut self.paused) {
+            if let Some(output) = &self.output {
+                if output.resume().is_err() {
+                    self.reopen_output();
+                }
+            }
+        }
+    }
+
+    /// The track that comes after the current one when moving on.
+    fn following(&self) -> Option<usize> {
+        self.queue.next().or_else(|| {
+            let first = self.queue.first();
+            first.filter(|_| self.repeat != Repeat::Off)
+        })
+    }
+
     /// Drops what is queued and plays `track` from `position`.
     fn go_to(&mut self, track: usize, position: Duration) {
         if self.output.as_ref().is_some_and(|output| !output.flush()) {
@@ -277,6 +432,7 @@ impl Engine {
         }
         self.marks.clear();
         self.origin = (track, position);
+        self.jumped = true;
         self.queue.set_current(track);
         self.finished = false;
         self.waiting = None;
@@ -334,6 +490,11 @@ impl Engine {
             match deck.decoder.read(&mut deck.block) {
                 Ok(true) => self.failures = 0,
                 Ok(false) => {
+                    if self.repeat == Repeat::One && deck.decoder.seek(Duration::ZERO).is_ok() {
+                        deck.block.clear();
+                        deck.unmarked = Some(Duration::ZERO);
+                        continue;
+                    }
                     self.deck = None;
                     self.play_next();
                 }
@@ -406,7 +567,7 @@ impl Engine {
         let on_lost = move || {
             let _ = events.send(Event::OutputLost(id));
         };
-        match Output::open(rate, gain(self.volume), on_lost) {
+        match Output::open(rate, gain(self.volume), self.tap.clone(), on_lost) {
             Ok(output) => {
                 self.output = Some(output);
                 self.retry_output_at = None;
@@ -432,7 +593,7 @@ impl Engine {
     }
 
     fn play_next(&mut self) {
-        match self.queue.next() {
+        match self.following() {
             Some(next) => {
                 self.queue.set_current(next);
                 self.waiting = Some((next, Duration::ZERO));
@@ -444,7 +605,7 @@ impl Engine {
     fn skip(&mut self, track: usize, reason: &str) {
         self.message(format!("Skipped {}: {reason}", self.tracks[track].title));
         self.failures += 1;
-        if self.failures >= self.queue.len() {
+        if self.failures >= self.tracks.len() {
             self.finished = true;
         } else {
             self.play_next();
@@ -460,10 +621,11 @@ impl Engine {
             return;
         }
         self.loading = Some(track);
-        let (tracks, events) = (self.tracks.clone(), self.events.clone());
+        let (file, events) = (self.tracks[track].clone(), self.events.clone());
+        let generation = self.generation;
         std::thread::spawn(move || {
-            let result = read_track(&tracks[track]);
-            let _ = events.send(Event::Loaded(track, result));
+            let result = read_track(&file);
+            let _ = events.send(Event::Loaded(generation, track, result));
         });
     }
 
@@ -473,7 +635,7 @@ impl Engine {
         }
         let wanted = self.waiting.is_some_and(|(waiting, _)| waiting == track);
         match result {
-            Ok(source) if wanted || self.queue.next() == Some(track) => {
+            Ok(source) if wanted || self.following() == Some(track) => {
                 self.ready = Some((track, source));
             }
             Ok(_) => {}
@@ -496,7 +658,7 @@ impl Engine {
         if self.waiting.is_some() || self.finished {
             return;
         }
-        if let Some(next) = self.queue.next() {
+        if let Some(next) = self.following() {
             if self.failed_preload != Some(next) {
                 self.load(next);
             }
@@ -532,8 +694,9 @@ impl Engine {
             .output
             .as_ref()
             .is_some_and(|output| output.consumed() < output.written());
-        let mut status = self.status.lock().unwrap();
-        status.state = if self.finished && !playing {
+        let state = if self.tracks.is_empty() {
+            State::Idle
+        } else if self.finished && !playing {
             State::Finished
         } else if self.paused {
             State::Paused
@@ -542,10 +705,34 @@ impl Engine {
         } else {
             State::Loading
         };
+
+        let mut status = self.status.lock().unwrap();
+        // The deck may already be on the next track while the end of this one still plays.
+        let upcoming = match self.queue.upcoming() {
+            rest if self.tracks.is_empty() || self.queue.current() == track => rest.to_vec(),
+            rest => [&[self.queue.current()], rest].concat(),
+        };
+        let changed = std::mem::take(&mut self.jumped)
+            || status.state != state
+            || status.track != track
+            || status.shuffled != self.queue.is_shuffled()
+            || status.repeat != self.repeat
+            || status.volume != self.volume
+            || *status.upcoming != upcoming
+            || !Arc::ptr_eq(&status.tracks, &self.tracks)
+            || !status.messages.is_empty();
+        status.state = state;
         status.track = track;
         status.position = position;
-        status.shuffled = self.queue.is_shuffled();
-        status.volume = self.volume;
+        if changed {
+            status.tracks = self.tracks.clone();
+            status.upcoming = Arc::new(upcoming);
+            status.shuffled = self.queue.is_shuffled();
+            status.repeat = self.repeat;
+            status.volume = self.volume;
+            drop(status);
+            (self.on_change)();
+        }
     }
 }
 

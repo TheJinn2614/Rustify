@@ -1,6 +1,6 @@
 //! Sends samples to the speakers. The audio callback never locks, allocates or waits.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,41 @@ const BUFFER_SECONDS: usize = 1;
 
 /// Length of the fade that hides clicks on pause, seek and volume changes.
 const FADE_SECONDS: f32 = 0.005;
+
+/// The last few milliseconds that were played, for drawing. Readers may see a mix of old and
+/// new samples, which doesn't matter for a visualizer.
+pub struct Tap {
+    samples: [AtomicU32; Tap::LEN],
+    at: AtomicUsize,
+}
+
+impl Default for Tap {
+    fn default() -> Self {
+        Self {
+            samples: std::array::from_fn(|_| AtomicU32::new(0)),
+            at: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Tap {
+    pub const LEN: usize = 2048;
+
+    fn push(&self, sample: f32) {
+        let at = self.at.load(Ordering::Relaxed);
+        self.samples[at % Self::LEN].store(sample.to_bits(), Ordering::Relaxed);
+        self.at.store(at.wrapping_add(1), Ordering::Relaxed);
+    }
+
+    /// Copies the samples, oldest first.
+    pub fn read(&self) -> Vec<f32> {
+        let at = self.at.load(Ordering::Relaxed);
+        (0..Self::LEN)
+            .map(|i| self.samples[at.wrapping_add(i) % Self::LEN].load(Ordering::Relaxed))
+            .map(f32::from_bits)
+            .collect()
+    }
+}
 
 pub struct Output {
     stream: cpal::Stream,
@@ -35,7 +70,12 @@ struct Shared {
 impl Output {
     /// Opens the default device. Windows converts from `rate` and stereo to what it needs.
     /// `on_lost` runs when the device goes away or the default device changes.
-    pub fn open(rate: u32, volume: f32, on_lost: impl Fn() + Send + 'static) -> Result<Self> {
+    pub fn open(
+        rate: u32,
+        volume: f32,
+        tap: Arc<Tap>,
+        on_lost: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
         let device = cpal::default_host()
             .default_output_device()
             .context("no speakers or headphones found")?;
@@ -54,6 +94,7 @@ impl Output {
         let mut renderer = Renderer {
             samples: consumer,
             shared: shared.clone(),
+            tap,
             gain: 0.0,
             step: 1.0 / (rate as f32 * FADE_SECONDS),
         };
@@ -137,6 +178,7 @@ impl Output {
 struct Renderer {
     samples: Consumer<f32>,
     shared: Arc<Shared>,
+    tap: Arc<Tap>,
     gain: f32,
     step: f32,
 }
@@ -160,9 +202,14 @@ impl Renderer {
                 frame.fill(0.0);
                 continue;
             }
-            for sample in frame {
-                *sample = self.samples.pop().unwrap_or(0.0) * self.gain;
-            }
+            let (left, right) = (
+                self.samples.pop().unwrap_or(0.0),
+                self.samples.pop().unwrap_or(0.0),
+            );
+            // Taken before the volume, so quiet listening still looks lively.
+            self.tap.push((left + right) / 2.0);
+            frame[0] = left * self.gain;
+            frame[1] = right * self.gain;
             available -= 1;
             consumed += 1;
         }
@@ -197,6 +244,7 @@ mod tests {
         let renderer = Renderer {
             samples,
             shared,
+            tap: Arc::default(),
             gain: 0.0,
             step,
         };

@@ -8,7 +8,7 @@ set "MUSIC=%~1"
 if not defined MUSIC set "MUSIC=D:\Music"
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 set "REPORT=tmp\report.txt"
-set "APP=target\release\rustify.exe"
+set "APP=target\release\rustify-cli.exe"
 if not exist tmp mkdir tmp
 echo rustify check> "%REPORT%"
 

@@ -1,20 +1,44 @@
 [package]
 name = "rustify"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.95"
 description = "Lightweight local music player for Windows"
 publish = false
+default-run = "rustify"
+
+[features]
+default = ["glass"]
+# The Skia renderer, which draws the frosted glass. Without it only the light renderer is built.
+glass = ["slint/renderer-skia"]
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 cpal = "0.18"
 crossterm = "0.29"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 lofty = "0.26"
+raw-window-handle = "0.6"
+rfd = "0.18"
 rtrb = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 walkdir = "2"
+
+[dependencies.slint]
+version = "1.19"
+default-features = false
+features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+    "accessibility",
+    "system-tray",
+    "raw-window-handle-06",
+]
 
 [dependencies.symphonia]
 version = "0.6"
@@ -26,11 +50,17 @@ features = ["opt-simd", "all-meta", "mpa", "aac", "alac", "flac", "vorbis", "pcm
 version = "0.62"
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ]
+
+[build-dependencies]
+slint-build = "1.19"
 
 [dev-dependencies]
 tempfile = "3"

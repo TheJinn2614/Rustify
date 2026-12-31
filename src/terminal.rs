@@ -1,7 +1,6 @@
 //! Keyboard control in the terminal, until there is a real UI.
 
 use std::io::{stdout, Write};
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -44,12 +43,17 @@ impl Drop for RawMode {
 }
 
 pub fn play(tracks: Vec<Track>, shuffled: bool, volume: u8) -> Result<()> {
-    let tracks = Arc::new(tracks);
     println!("{} in queue", crate::count(tracks.len()));
     println!("space pause   n/p next/previous   \u{2190}/\u{2192} seek   \u{2191}/\u{2193} volume   s shuffle   q quit\n");
 
     let raw = RawMode::enter()?;
-    let player = Player::start(tracks.clone(), shuffled, volume);
+    let player = Player::new(volume, || {});
+    player.send(Command::Play {
+        tracks,
+        start: None,
+        shuffled,
+        paused: false,
+    });
     let mut shown = None;
     loop {
         let status = player.status();
@@ -59,11 +63,13 @@ pub fn play(tracks: Vec<Track>, shuffled: bool, volume: u8) -> Result<()> {
         if status.state == State::Finished {
             break;
         }
-        if shown != Some(status.track) {
-            shown = Some(status.track);
-            print_line(&label(&tracks[status.track]))?;
+        if let Some(track) = status.current() {
+            if shown != Some(status.track) {
+                shown = Some(status.track);
+                print_line(&label(track))?;
+            }
+            draw(&status, track)?;
         }
-        draw(&status, &tracks[status.track])?;
 
         if poll(Duration::from_millis(250))? {
             if let Event::Key(key) = read()? {
@@ -111,7 +117,7 @@ fn print_line(text: &str) -> Result<()> {
 fn draw(status: &Status, track: &Track) -> Result<()> {
     let mut out = stdout();
     let state = match status.state {
-        State::Loading => "loading",
+        State::Loading | State::Idle => "loading",
         State::Paused => "paused ",
         State::Playing | State::Finished => "playing",
     };

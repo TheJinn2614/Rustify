@@ -10,6 +10,7 @@ use lofty::error::FileParseError;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::mpeg::{Layer, MpegFile};
+use lofty::picture::PictureType;
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 
@@ -58,6 +59,22 @@ pub fn read(path: &Path) -> Result<(Metadata, Option<FileParseError>)> {
         meta.artist = meta.artist.or(artist);
     }
     Ok((meta, error))
+}
+
+/// The picture embedded in a file, still encoded. Prefers the front cover.
+pub fn cover(path: &Path) -> Option<Vec<u8>> {
+    let mut options = ParseOptions::new();
+    options.read_properties(false);
+    let file = Probe::open(path)
+        .ok()?
+        .guess_file_type()
+        .ok()?
+        .options(options)
+        .read()
+        .ok()?;
+    let pictures = || file.tags().iter().flat_map(|tag| tag.pictures());
+    let front = pictures().find(|picture| picture.pic_type() == PictureType::CoverFront);
+    Some(front.or_else(|| pictures().next())?.data().to_vec())
 }
 
 fn parse(path: &Path, file: File) -> Result<(TaggedFile, String), FileParseError> {

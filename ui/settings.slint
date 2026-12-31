@@ -1,0 +1,255 @@
+import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, ThemeCard, Background } from "state.slint";
+import { Glass, Label, Icon, IconButton, PillButton, Bar, Switch } from "widgets.slint";
+
+component Section inherits Glass {
+    in property <string> title;
+    in property <string> note;
+    height: self.preferred-height;
+    VerticalLayout {
+        padding: 22px;
+        spacing: 16px;
+        VerticalLayout {
+            spacing: 4px;
+            Label { text: root.title; font-family: Theme.display-font; font-size: 19px; font-weight: 700; }
+            if root.note != "": Label { text: root.note; color: Theme.muted; }
+        }
+        @children
+    }
+}
+
+component SliderRow inherits HorizontalLayout {
+    in property <string> title;
+    in-out property <float> value;
+    spacing: 16px;
+    height: 30px;
+    Label { width: 150px; text: root.title; }
+    VerticalLayout {
+        alignment: center;
+        Bar {
+            label: root.title;
+            value: root.value;
+            moved(value) => { root.value = value; App.look-changed(); }
+        }
+    }
+    Label { width: 44px; horizontal-alignment: right; color: Theme.muted; text: round(root.value * 100) + "%"; }
+}
+
+component SwitchRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> note;
+    in-out property <bool> checked;
+    callback changed-by-user();
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        Label { text: root.title; font-weight: 500; }
+        if root.note != "": Label { text: root.note; color: Theme.muted; font-size: 12px; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Switch {
+            label: root.title;
+            checked: root.checked;
+            toggled => { root.checked = !root.checked; root.changed-by-user(); }
+        }
+    }
+}
+
+component ThemeTile inherits Rectangle {
+    in property <ThemeCard> card;
+    private property <bool> selected: App.theme == root.card.id;
+
+    height: 122px;
+    border-radius: Theme.radius * 0.8;
+    clip: true;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.edge;
+    background: @linear-gradient(135deg, root.card.first 0%, root.card.second 55%, root.card.third 100%);
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { App.pick-theme(root.card.id); }
+    }
+
+    // A tiny preview of the app.
+    Rectangle {
+        x: 12px; y: 12px; width: 30px; height: 58px;
+        border-radius: 6px;
+        background: root.card.panel.with-alpha(0.55);
+        border-width: 1px;
+        border-color: root.card.text.with-alpha(0.2);
+    }
+    Rectangle {
+        x: 50px; y: 12px; width: parent.width - 62px; height: 34px;
+        border-radius: 6px;
+        background: root.card.panel.with-alpha(0.45);
+        border-width: 1px;
+        border-color: root.card.text.with-alpha(0.2);
+        Rectangle { x: 8px; y: 12px; width: 26px; height: 10px; border-radius: 5px; background: root.card.accent; }
+        Rectangle { x: 40px; y: 15px; width: 34px; height: 4px; border-radius: 2px; background: root.card.text.with-alpha(0.7); }
+    }
+    Rectangle {
+        x: 50px; y: 54px; width: parent.width - 62px; height: 16px;
+        border-radius: 8px;
+        background: root.card.panel.with-alpha(0.7);
+        Rectangle { x: 8px; width: parent.width * 0.4; height: 3px; border-radius: 1.5px; background: root.card.accent; }
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: 42px;
+        background: root.card.panel.with-alpha(touch.has-hover ? 0.75 : 0.55);
+        animate background { duration: Theme.quick; }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            Label { text: root.card.name; font-weight: 600; color: root.card.text; }
+            if root.selected: VerticalLayout {
+                alignment: center;
+                Icon { source: @image-url("icons/check.svg"); size: 18px; tint: root.card.accent; }
+            }
+            if root.card.custom && !root.selected: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    Icon { source: @image-url("icons/x.svg"); size: 15px; tint: root.card.text.with-alpha(remove.has-hover ? 1 : 0.5); }
+                    remove := TouchArea { mouse-cursor: pointer; clicked => { App.delete-theme(root.card.id); } }
+                }
+            }
+        }
+    }
+}
+
+export component SettingsPage inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.width;
+    content-height: content.preferred-height;
+
+    private property <length> inner: root.width - 14px;
+    private property <length> grid: root.inner - 44px;
+    private property <int> columns: max(2, floor((root.grid + 12px) / 182px));
+    private property <length> tile: (root.grid - (root.columns - 1) * 12px) / root.columns;
+
+    content := VerticalLayout {
+        x: 0;
+        width: root.inner;
+        spacing: 18px;
+        alignment: start;
+        padding-bottom: 124px;
+
+        HorizontalLayout {
+            height: 48px;
+            padding-left: 4px;
+            Label { text: "Settings"; font-family: Theme.display-font; font-size: 32px; font-weight: 700; }
+        }
+
+        Section {
+            title: "Themes";
+            note: "Pick one, or import a .toml theme or a Spicetify color.ini.";
+            Rectangle {
+                height: ceil(App.themes.length / root.columns) * 134px - 12px;
+                for card[i] in App.themes: ThemeTile {
+                    x: i.mod(root.columns) * (root.tile + 12px);
+                    y: floor(i / root.columns) * 134px;
+                    width: root.tile;
+                    card: card;
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                PillButton { text: "Import theme"; icon: @image-url("icons/import.svg"); primary: true; clicked => { App.import-theme(); } }
+                PillButton { text: "Save current look"; icon: @image-url("icons/save.svg"); clicked => { App.save-theme(); } }
+                PillButton { text: "Themes folder"; icon: @image-url("icons/folder-open.svg"); clicked => { App.open-themes(); } }
+            }
+        }
+
+        Section {
+            title: "Look";
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                PillButton { text: "Song cover"; selected: App.background == Background.song; clicked => { App.pick-background(Background.song); } }
+                PillButton { text: "Theme colours"; selected: App.background == Background.theme; clicked => { App.pick-background(Background.theme); } }
+                PillButton { text: "Your picture"; icon: @image-url("icons/image.svg"); selected: App.background == Background.picture; clicked => { App.pick-background(Background.picture); } }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                SliderRow { title: "Transparency"; value <=> App.transparency; }
+                SliderRow { title: "Glass blur"; value <=> App.glass-blur; }
+                SliderRow { title: "Background blur"; value <=> App.backdrop-blur; }
+                SliderRow { title: "Brightness"; value <=> App.brightness; }
+                SliderRow { title: "Contrast"; value <=> App.contrast; }
+                SliderRow { title: "Saturation"; value <=> App.saturation; }
+                if App.background != Background.theme: SliderRow { title: App.background == Background.song ? "Cover strength" : "Picture strength"; value <=> App.song-colours; }
+                SliderRow { title: "Corner rounding"; value <=> App.rounding; }
+            }
+            SwitchRow {
+                title: "Accent colour from the song";
+                note: "Buttons and highlights follow the current cover";
+                checked <=> App.song-accent;
+                changed-by-user => { App.look-changed(); }
+            }
+            SwitchRow {
+                title: "Visualizer";
+                note: "The moving ring on the home page. Uses a little GPU while you're looking at it";
+                checked <=> App.visualizer;
+                changed-by-user => { App.setting-changed(); }
+            }
+            SwitchRow {
+                title: "Animations";
+                checked <=> Theme.animations;
+                changed-by-user => { App.setting-changed(); }
+            }
+            HorizontalLayout {
+                alignment: start;
+                PillButton { text: "Reset to theme defaults"; icon: @image-url("icons/refresh-cw.svg"); clicked => { App.reset-look(); } }
+            }
+        }
+
+        Section {
+            title: "Music folders";
+            note: App.library-summary;
+            for folder in App.folders: HorizontalLayout {
+                spacing: 12px;
+                height: 24px;
+                Icon { y: 3px; source: @image-url("icons/folder-open.svg"); tint: Theme.muted; }
+                Label { text: folder; }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                PillButton { text: "Add folder"; icon: @image-url("icons/folder-plus.svg"); primary: true; clicked => { App.add-folder(); } }
+                PillButton { text: App.scanning ? "Scanning..." : "Scan for changes"; icon: @image-url("icons/refresh-cw.svg"); clicked => { App.rescan(); } }
+            }
+        }
+
+        Section {
+            title: "App";
+            SwitchRow {
+                title: "Keep playing in the tray when closed";
+                note: "Off: the X button quits, like Spotify";
+                checked <=> App.close-to-tray;
+                changed-by-user => { App.setting-changed(); }
+            }
+            SwitchRow {
+                title: "Light renderer";
+                note: "Uses less memory but turns the frosted glass off. Applies after a restart";
+                checked <=> App.light-renderer;
+                changed-by-user => { App.setting-changed(); }
+            }
+            HorizontalLayout {
+                Label { text: "Memory in use"; font-weight: 500; }
+                Label { text: App.memory; color: Theme.muted; horizontal-alignment: right; }
+            }
+            HorizontalLayout {
+                alignment: start;
+                AboutSlint { width: 120px; height: 86px; }
+            }
+        }
+    }
+}

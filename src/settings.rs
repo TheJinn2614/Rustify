@@ -1,0 +1,106 @@
+//! What the user chose, kept in `settings.toml`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use crate::player::Repeat;
+use crate::theme::Look;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    #[default]
+    Song,
+    Theme,
+    Picture,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// A built-in theme's ID or a file name in the themes folder.
+    pub theme: String,
+    pub background: Background,
+    pub picture: Option<PathBuf>,
+    pub visualizer: bool,
+    pub animations: bool,
+    pub close_to_tray: bool,
+    pub light_renderer: bool,
+    pub volume: u8,
+    pub shuffled: bool,
+    pub repeat: Repeat,
+    pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub show_albums: bool,
+    pub last_track: Option<i64>,
+    pub look: Look,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "crystal".into(),
+            background: Background::Song,
+            picture: None,
+            visualizer: true,
+            animations: true,
+            close_to_tray: false,
+            light_renderer: false,
+            volume: 60,
+            shuffled: false,
+            repeat: Repeat::Off,
+            sidebar_open: true,
+            sidebar_width: 262.0,
+            show_albums: false,
+            last_track: None,
+            look: Look::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Falls back to the defaults when the file is missing or damaged.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Goes through a temporary file, so a crash can't leave half of one behind.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let temporary = path.with_extension("tmp");
+        std::fs::write(&temporary, toml::to_string_pretty(self)?)?;
+        Ok(std::fs::rename(temporary, path)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_what_it_saved_and_tolerates_damage() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("settings.toml");
+        assert_eq!(Settings::load(&path), Settings::default());
+
+        let settings = Settings {
+            volume: 12,
+            repeat: Repeat::One,
+            picture: Some("D:\\a.png".into()),
+            ..Settings::default()
+        };
+        settings.save(&path)?;
+        assert_eq!(Settings::load(&path), settings);
+
+        // Settings added later fall back to their defaults.
+        std::fs::write(&path, "volume = 5")?;
+        assert_eq!(Settings::load(&path).volume, 5);
+        std::fs::write(&path, "volume = [")?;
+        assert_eq!(Settings::load(&path), Settings::default());
+        Ok(())
+    }
+}

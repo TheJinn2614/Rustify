@@ -1,0 +1,156 @@
+import "../assets/Inter-Regular.otf";
+import "../assets/Inter-Medium.otf";
+import "../assets/Inter-SemiBold.otf";
+import "../assets/InterDisplay-Bold.otf";
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, Page, Icons } from "state.slint";
+import { IconButton, Label, Glass } from "widgets.slint";
+import { Sidebar, SearchBox, PlayerBar, QueuePanel } from "shell.slint";
+import { HomePage } from "home.slint";
+import { TracksPage, SearchPage } from "songs.slint";
+import { SettingsPage } from "settings.slint";
+
+export { App, Theme, Icons }
+
+export component MainWindow inherits Window {
+    title: App.has-track ? App.current.title + " - " + App.current.artist : "Rustify";
+    icon: @image-url("icon.svg");
+    preferred-width: 1240px;
+    preferred-height: 780px;
+    min-width: 800px;
+    min-height: 520px;
+    background: Theme.base;
+    default-font-family: Theme.font;
+    forward-focus: keys;
+
+    in-out property <bool> is-dark <=> Theme.dark;
+    init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
+    changed is-dark => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    // Two layers, so a new background fades in over the old one.
+    Image { width: 100%; height: 100%; source: App.backdrop-a; image-fit: cover; }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: App.backdrop-b;
+        image-fit: cover;
+        opacity: App.backdrop-shows-b ? 1 : 0;
+        animate opacity { duration: Theme.slow; easing: ease-in-out; }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "f" || event.text == "k") {
+                search.start-typing();
+            } else if event.text == " " {
+                App.toggle-play();
+            } else if event.modifiers.control && event.text == Key.RightArrow {
+                App.next();
+            } else if event.modifiers.control && event.text == Key.LeftArrow {
+                App.previous();
+            } else if event.text == Key.RightArrow {
+                App.seek-by(5);
+            } else if event.text == Key.LeftArrow {
+                App.seek-by(-5);
+            } else {
+                return reject;
+            }
+            accept
+        }
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 14px;
+
+            if App.sidebar-open: Sidebar { width: App.sidebar-width; }
+
+            Rectangle {
+                horizontal-stretch: 1;
+
+                VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 100%;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        height: 42px;
+                        spacing: 8px;
+                        IconButton { y: 3px; icon: @image-url("icons/panel-left.svg"); filled: true; label: "Show or hide the sidebar"; clicked => { App.sidebar-open = !App.sidebar-open; App.setting-changed(); } }
+                        IconButton { y: 3px; icon: @image-url("icons/chevron-left.svg"); filled: true; enabled: App.can-go-back; label: "Back"; clicked => { App.back(); } }
+                        IconButton { y: 3px; icon: @image-url("icons/chevron-right.svg"); filled: true; enabled: App.can-go-forward; label: "Forward"; clicked => { App.forward(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        search := SearchBox { horizontal-stretch: 20; min-width: 160px; max-width: 480px; left => { keys.focus(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        IconButton { y: 3px; icon: @image-url("icons/sliders-horizontal.svg"); filled: true; active: App.page == Page.settings; label: "Themes & settings"; clicked => { App.open("settings"); } }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+                        if App.page == Page.home: HomePage { width: 100%; height: 100%; }
+                        if App.page == Page.tracks: TracksPage { width: 100%; height: 100%; }
+                        if App.page == Page.search: SearchPage { width: 100%; height: 100%; }
+                        if App.page == Page.settings: SettingsPage { width: 100%; height: 100%; }
+                    }
+                }
+
+                if App.queue-open: QueuePanel {
+                    x: parent.width - self.width;
+                    y: 56px;
+                    width: min(340px, parent.width * 0.6);
+                    height: parent.height - 56px - 96px;
+                }
+
+                PlayerBar { y: parent.height - self.height; }
+
+                Glass {
+                    floating: true;
+                    y: App.toast != "" ? parent.height - 140px : parent.height - 120px;
+                    width: toast.preferred-width + 40px;
+                    height: 42px;
+                    border-radius: 21px;
+                    opacity: App.toast != "" ? 1 : 0;
+                    visible: self.opacity > 0;
+                    animate opacity, y { duration: Theme.quick; }
+                    toast := Label { text: App.toast; font-weight: 500; overflow: clip; }
+                }
+            }
+        }
+    }
+
+    // Drag the sidebar's edge to resize it.
+    if App.sidebar-open: TouchArea {
+        x: 12px + App.sidebar-width;
+        width: 12px;
+        mouse-cursor: ew-resize;
+        moved => {
+            if self.pressed {
+                App.sidebar-width = clamp(App.sidebar-width + self.mouse-x - self.pressed-x, 200px, 420px);
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up { App.setting-changed(); }
+        }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <bool> playing;
+    callback open();
+    callback toggle-play();
+    callback next();
+    callback quit();
+
+    icon: @image-url("icon.svg");
+    tooltip: "Rustify";
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: "Open Rustify"; activated => { root.open(); } }
+        MenuSeparator { }
+        MenuItem { title: root.playing ? "Pause" : "Play"; activated => { root.toggle-play(); } }
+        MenuItem { title: "Next"; activated => { root.next(); } }
+        MenuSeparator { }
+        MenuItem { title: "Quit"; activated => { root.quit(); } }
+    }
+}

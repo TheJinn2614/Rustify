@@ -1,0 +1,156 @@
+export enum Page { home, tracks, search, settings }
+export enum RepeatMode { off, all, one }
+export enum Background { song, theme, picture }
+
+/// A song in a list. `id` is -1 for the empty space at the end that clears the player bar.
+export struct Song {
+    id: int,
+    index: int,
+    title: string,
+    artist: string,
+    album: string,
+    length: string,
+    cover: image,
+    liked: bool,
+}
+
+/// Something with a cover that opens or plays: an album, an artist or a song.
+export struct Card {
+    key: string,
+    title: string,
+    subtitle: string,
+    cover: image,
+    seed: int,
+}
+
+export struct ThemeCard {
+    id: string,
+    name: string,
+    author: string,
+    first: color,
+    second: color,
+    third: color,
+    accent: color,
+    panel: color,
+    text: color,
+    custom: bool,
+}
+
+export struct Current {
+    id: int,
+    title: string,
+    artist: string,
+    album: string,
+    liked: bool,
+}
+
+export global App {
+    // Navigation
+    in-out property <Page> page: Page.home;
+    /// Which sidebar entry is lit: home, songs, liked, recent, settings, or a card key.
+    in-out property <string> section: "home";
+    in-out property <bool> can-go-back;
+    in-out property <bool> can-go-forward;
+    in-out property <bool> sidebar-open: true;
+    in-out property <length> sidebar-width: 262px;
+    in-out property <bool> queue-open;
+    callback open(section: string);
+    callback back();
+    callback forward();
+
+    // Library
+    in-out property <[Song]> songs;
+    in-out property <string> list-title;
+    in-out property <string> list-subtitle;
+    in-out property <image> list-cover;
+    in-out property <int> list-seed;
+    in-out property <image> list-icon;
+    in-out property <string> query;
+    in-out property <bool> show-albums;
+    in-out property <[Card]> library;
+    in-out property <[Card]> quick;
+    in-out property <[Card]> recent;
+    in-out property <[Card]> albums;
+    in-out property <string> greeting;
+    in-out property <bool> empty;
+    in-out property <bool> scanning;
+    callback search(query: string);
+    callback show-library(albums: bool);
+    callback play-list(shuffled: bool);
+    callback play-index(index: int);
+    callback play-card(key: string);
+    callback play-next(id: int);
+    callback toggle-like(id: int);
+    callback open-artist(id: int);
+    callback open-album(id: int);
+
+    // Player
+    in-out property <Current> current;
+    in-out property <image> cover;
+    in-out property <bool> has-track;
+    in-out property <bool> playing;
+    in-out property <float> progress;
+    in-out property <string> position: "0:00";
+    in-out property <string> length: "-:--";
+    in-out property <bool> shuffled;
+    in-out property <RepeatMode> repeat;
+    in-out property <float> volume: 0.8;
+    in-out property <[Song]> queue;
+    in-out property <[float]> levels;
+    callback toggle-play();
+    callback next();
+    callback previous();
+    callback seek(progress: float);
+    callback seek-by(seconds: int);
+    callback set-volume(volume: float);
+    callback toggle-mute();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback jump-to(index: int);
+
+    // Look
+    in-out property <image> backdrop-a;
+    in-out property <image> backdrop-b;
+    in-out property <bool> backdrop-shows-b;
+    in-out property <[ThemeCard]> themes;
+    in-out property <string> theme;
+    in-out property <Background> background;
+    in-out property <float> transparency;
+    in-out property <float> glass-blur;
+    in-out property <float> backdrop-blur;
+    in-out property <float> brightness;
+    in-out property <float> contrast;
+    in-out property <float> saturation;
+    in-out property <float> rounding;
+    in-out property <float> song-colours;
+    in-out property <bool> song-accent;
+    in-out property <bool> visualizer;
+    callback pick-theme(id: string);
+    callback look-changed();
+    callback reset-look();
+    callback import-theme();
+    callback save-theme();
+    callback open-themes();
+    callback delete-theme(id: string);
+    callback pick-background(background: Background);
+
+    // App
+    in-out property <[string]> folders;
+    in-out property <string> library-summary;
+    in-out property <bool> close-to-tray;
+    in-out property <bool> light-renderer;
+    in-out property <string> memory;
+    in-out property <string> toast;
+    callback add-folder();
+    callback rescan();
+    callback setting-changed();
+}
+
+/// Icons that Rust picks between.
+export global Icons {
+    out property <image> songs: @image-url("icons/music.svg");
+    out property <image> liked: @image-url("icons/heart-fill.svg");
+    out property <image> recent: @image-url("icons/history.svg");
+    out property <image> artist: @image-url("icons/user-round.svg");
+    out property <image> album: @image-url("icons/disc-3.svg");
+}

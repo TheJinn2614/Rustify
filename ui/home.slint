@@ -1,0 +1,271 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, Card } from "state.slint";
+import { Glass, Label, Icon, IconButton, Cover, PillButton } from "widgets.slint";
+
+/// The current cover inside a ring of bars that follow the music.
+component Orb inherits Rectangle {
+    width: self.height;
+
+    if App.visualizer: Rectangle {
+        for level[i] in App.levels: Rectangle {
+            property <angle> turn: i * 360deg / App.levels.length;
+            property <length> reach: root.height * 0.355;
+            width: 3px;
+            height: 3px + root.height * 0.13 * level;
+            x: (root.width - self.width) / 2 + sin(self.turn) * (self.reach + self.height / 2);
+            y: (root.height - self.height) / 2 - cos(self.turn) * (self.reach + self.height / 2);
+            border-radius: 1.5px;
+            background: Theme.accent.with-alpha(0.35 + 0.65 * level);
+            transform-rotation: self.turn;
+        }
+    }
+
+    Rectangle {
+        width: root.height * 0.64;
+        height: self.width;
+        border-radius: self.width / 2;
+        drop-shadow-blur: 36px;
+        drop-shadow-color: Theme.accent.with-alpha(0.45);
+        border-width: 2px;
+        border-color: Theme.text.with-alpha(0.35);
+        Cover {
+            width: parent.width - 8px;
+            height: self.width;
+            border-radius: self.width / 2;
+            source: App.cover;
+            seed: App.current.id * 47;
+        }
+    }
+}
+
+component Hero inherits Glass {
+    height: 224px;
+    clip: true;
+
+    Rectangle {
+        background: @radial-gradient(circle, Theme.accent.with-alpha(0.36) 0%, Theme.accent.with-alpha(0.12) 38%, Theme.accent.with-alpha(0) 70%);
+        x: parent.width - self.width * 0.66;
+        width: 520px;
+        height: 520px;
+    }
+
+    HorizontalLayout {
+        padding: 26px;
+        padding-right: 22px;
+        spacing: 20px;
+
+        VerticalLayout {
+            alignment: space-between;
+            VerticalLayout {
+                spacing: 10px;
+                Label {
+                    text: App.greeting;
+                    font-family: Theme.display-font;
+                    font-size: 36px;
+                    font-weight: 700;
+                }
+                VerticalLayout {
+                    spacing: 3px;
+                    Label {
+                        text: App.has-track ? App.current.title : "Nothing playing yet";
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+                    Label {
+                        text: App.has-track ? App.current.artist : "Pick something, or shuffle everything";
+                        color: Theme.muted;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                if App.has-track: PillButton {
+                    text: App.playing ? "Pause" : "Play";
+                    icon: App.playing ? @image-url("icons/pause-fill.svg") : @image-url("icons/play-fill.svg");
+                    primary: true;
+                    clicked => { App.toggle-play(); }
+                }
+                PillButton {
+                    text: "Shuffle everything";
+                    icon: @image-url("icons/shuffle.svg");
+                    primary: !App.has-track;
+                    clicked => { App.play-card("songs"); }
+                }
+                if App.has-track: IconButton {
+                    label: App.current.liked ? "Remove from Liked Songs" : "Add to Liked Songs";
+                    icon: App.current.liked ? @image-url("icons/heart-fill.svg") : @image-url("icons/heart.svg");
+                    active: App.current.liked;
+                    filled: true;
+                    clicked => { App.toggle-like(App.current.id); }
+                }
+            }
+        }
+
+        if App.has-track && root.width > 560px: Orb { }
+    }
+}
+
+component PlayBubble inherits Rectangle {
+    in property <string> card-key;
+    in property <bool> shown;
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: Theme.accent;
+    opacity: root.shown || touch.has-hover ? 1 : 0;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000070;
+    animate opacity { duration: Theme.quick; }
+    Icon { source: @image-url("icons/play-fill.svg"); size: 15px; tint: Theme.on-accent; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { App.play-card(root.card-key); }
+    }
+}
+
+component QuickTile inherits Rectangle {
+    in property <Card> card;
+    height: 60px;
+    border-radius: Theme.small-radius + 2px;
+    background: touch.has-hover ? Theme.fill-hover : Theme.fill;
+    border-width: 1px;
+    border-color: Theme.text.with-alpha(0.08);
+    animate background { duration: Theme.quick; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { App.open(root.card.key); }
+    }
+    HorizontalLayout {
+        padding: 7px;
+        spacing: 12px;
+        Cover {
+            width: self.height;
+            source: root.card.cover;
+            seed: root.card.seed;
+            placeholder: root.card.key == "liked" ? @image-url("icons/heart-fill.svg") : @image-url("icons/music.svg");
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Label { text: root.card.title; font-weight: 600; }
+            Label { text: root.card.subtitle; font-size: 12px; color: Theme.muted; }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 36px;
+            PlayBubble { card-key: root.card.key; shown: touch.has-hover; }
+        }
+    }
+}
+
+component BigCard inherits Rectangle {
+    in property <Card> card;
+    /// Songs play when clicked, everything else opens.
+    in property <bool> plays;
+    height: self.width + 58px;
+    border-radius: Theme.radius;
+    background: touch.has-hover ? Theme.fill-hover : Theme.fill;
+    border-width: 1px;
+    border-color: Theme.text.with-alpha(0.08);
+    animate background { duration: Theme.quick; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if root.plays { App.play-card(root.card.key); } else { App.open(root.card.key); }
+        }
+    }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+        Cover {
+            height: self.width;
+            border-radius: Theme.radius * 0.65;
+            source: root.card.cover;
+            seed: root.card.seed;
+        }
+        Rectangle { height: 5px; }
+        Label { text: root.card.title; font-weight: 600; }
+        Label { text: root.card.subtitle; font-size: 12px; color: Theme.muted; }
+    }
+    PlayBubble {
+        x: parent.width - self.width - 18px;
+        y: parent.width - self.height - 18px;
+        card-key: root.card.key;
+        shown: touch.has-hover;
+    }
+}
+
+component Shelf inherits VerticalLayout {
+    in property <string> title;
+    in property <[Card]> cards;
+    in property <bool> plays;
+    in property <length> available;
+
+    private property <length> gap: 14px;
+    private property <int> columns: max(2, floor((root.available + root.gap) / (172px + root.gap)));
+    private property <length> card-width: (root.available - (root.columns - 1) * root.gap) / root.columns;
+
+    spacing: 12px;
+    Label { text: root.title; font-family: Theme.display-font; font-size: 20px; font-weight: 700; }
+    Rectangle {
+        height: root.card-width + 58px;
+        for card[i] in root.cards: BigCard {
+            x: i * (root.card-width + root.gap);
+            width: root.card-width;
+            visible: i < root.columns;
+            card: card;
+            plays: root.plays;
+        }
+    }
+}
+
+export component HomePage inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.width;
+    content-height: content.preferred-height;
+
+    private property <length> inner: root.width - 14px;
+    private property <int> tile-columns: root.inner > 860px ? 3 : 2;
+    private property <length> tile-width: (root.inner - (root.tile-columns - 1) * 12px) / root.tile-columns;
+
+    content := VerticalLayout {
+        x: 0;
+        width: root.inner;
+        spacing: 24px;
+        alignment: start;
+        padding-bottom: 124px;
+
+        Hero { }
+
+        if App.empty: Glass {
+            height: 170px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                Label { text: App.scanning ? "Scanning your music..." : "Your library is empty"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                Label { text: "Add the folder your music is in to get started."; color: Theme.muted; horizontal-alignment: center; }
+                HorizontalLayout {
+                    alignment: center;
+                    PillButton { text: "Add folder"; icon: @image-url("icons/folder-plus.svg"); primary: true; clicked => { App.add-folder(); } }
+                }
+            }
+        }
+
+        if App.quick.length > 0: Rectangle {
+            height: ceil(App.quick.length / root.tile-columns) * 72px - 12px;
+            for card[i] in App.quick: QuickTile {
+                x: i.mod(root.tile-columns) * (root.tile-width + 12px);
+                y: floor(i / root.tile-columns) * 72px;
+                width: root.tile-width;
+                card: card;
+            }
+        }
+
+        if App.recent.length > 0: Shelf { title: "Jump back in"; cards: App.recent; plays: true; available: root.inner; }
+        if App.albums.length > 0: Shelf { title: "Albums"; cards: App.albums; available: root.inner; }
+    }
+}

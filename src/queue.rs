@@ -9,21 +9,19 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// A queue over `len` tracks, which must not be zero.
-    pub fn new(len: usize, shuffled: bool) -> Self {
+    /// A queue over `len` tracks that begins with `start`, or anywhere if there is none.
+    pub fn new(len: usize, start: Option<usize>, shuffled: bool) -> Self {
         let mut queue = Self {
             order: (0..len).collect(),
-            at: 0,
+            at: start.filter(|&start| start < len).unwrap_or(0),
             shuffled,
         };
-        if shuffled {
+        if shuffled && start.is_some() && len > 0 {
+            queue.set_shuffled(true);
+        } else if shuffled {
             shuffle(&mut queue.order);
         }
         queue
-    }
-
-    pub fn len(&self) -> usize {
-        self.order.len()
     }
 
     pub fn is_shuffled(&self) -> bool {
@@ -36,6 +34,21 @@ impl Queue {
 
     pub fn next(&self) -> Option<usize> {
         self.order.get(self.at + 1).copied()
+    }
+
+    pub fn first(&self) -> Option<usize> {
+        self.order.first().copied()
+    }
+
+    /// What plays after the current track.
+    pub fn upcoming(&self) -> &[usize] {
+        self.order.get(self.at + 1..).unwrap_or_default()
+    }
+
+    /// Adds a track that was just appended to the list, right after the current one.
+    pub fn insert_next(&mut self, track: usize) {
+        let at = (self.at + 1).min(self.order.len());
+        self.order.insert(at, track);
     }
 
     pub fn previous(&self) -> Option<usize> {
@@ -79,7 +92,7 @@ mod tests {
 
     #[test]
     fn walks_in_order() {
-        let mut queue = Queue::new(3, false);
+        let mut queue = Queue::new(3, None, false);
         assert_eq!((queue.previous(), queue.next()), (None, Some(1)));
         queue.set_current(2);
         assert_eq!((queue.previous(), queue.next()), (Some(1), None));
@@ -87,7 +100,7 @@ mod tests {
 
     #[test]
     fn shuffle_keeps_current_and_every_track() {
-        let mut queue = Queue::new(200, false);
+        let mut queue = Queue::new(200, None, false);
         queue.set_current(42);
         queue.set_shuffled(true);
         assert_eq!((queue.current(), queue.previous()), (42, None));
@@ -101,5 +114,16 @@ mod tests {
         queue.set_shuffled(false);
         assert_eq!(queue.current(), current);
         assert!(queue.order.is_sorted());
+    }
+
+    #[test]
+    fn starts_where_asked_and_takes_insertions() {
+        let mut queue = Queue::new(5, Some(3), false);
+        assert_eq!((queue.current(), queue.upcoming()), (3, &[4][..]));
+        queue.insert_next(5);
+        assert_eq!(queue.upcoming(), [5, 4]);
+
+        let queue = Queue::new(5, Some(3), true);
+        assert_eq!((queue.current(), queue.upcoming().len()), (3, 4));
     }
 }

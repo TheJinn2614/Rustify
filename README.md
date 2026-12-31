@@ -2,33 +2,50 @@
 
 A lightweight local music player for Windows, written in Rust.
 
-**Status: Step 2.** Scans music folders into a SQLite library and plays them from the terminal.
-No UI yet.
+**Status: Step 3.** A first version of the app: library, playback, queue, search, likes and themes.
 
 ## Setup
 
-Needs [Rust](https://rustup.rs) 1.89 or newer and the Visual Studio C++ build tools
+Needs [Rust](https://rustup.rs) 1.95 or newer and the Visual Studio C++ build tools
 ("Desktop development with C++").
 
 ## Usage
 
-Double-click `check.cmd` to test, build and scan `D:\Music` in one go. It installs Rust if needed
-and saves the results to `tmp\report.txt`. Or run the pieces yourself:
-
 ```powershell
-cargo run --release -- scan "D:\Music"   # index a folder; run again to pick up changes
-cargo run --release -- list              # show tracks
-cargo run --release -- list daft punk    # search title, artist, album and file name
-cargo run --release -- stats             # library summary
-cargo run --release -- play daft punk    # play every match, or everything without a search
-cargo run --release -- play --shuffle    # -v 50 sets the starting volume
+cargo run --release                         # open the app
+cargo run --release --no-default-features   # without the glass renderer, for a faster build
 cargo test
 ```
 
-The library is stored in `%LOCALAPPDATA%\Rustify\library.db`. Use `--db <file>` for another one.
+`check.cmd` tests, builds and scans `D:\Music` in one go, and saves the results to `tmp\report.txt`.
 
-Keys while playing: `space` pause, `n`/`p` next/previous, left/right seek 5 seconds, up/down volume,
-`s` shuffle, `q` quit.
+Keys: `space` play or pause, left/right seek, `ctrl`+left/right previous or next, `ctrl`+`F` search.
+
+There is also a command line version:
+
+```powershell
+cargo run --release --bin rustify-cli -- scan "D:\Music"
+cargo run --release --bin rustify-cli -- play daft punk
+```
+
+## Themes
+
+A theme is a small `.toml` file in `%LOCALAPPDATA%\Rustify\themes`. *Save current look* in the settings
+makes one to start from. Edits to the active theme show up as soon as the file is saved. Spicetify's
+`color.ini` files can be imported too.
+
+## Where things are
+
+| Folder | What |
+|---|---|
+| `ui/` | The interface, in Slint |
+| `src/app.rs`, `src/app/` | Connects the interface to everything else |
+| `src/player.rs` | Playback engine, on its own thread |
+| `src/covers.rs`, `src/backdrop.rs` | Covers and the blurred background |
+| `src/theme.rs`, `src/settings.rs` | Themes and settings |
+| `src/scanner.rs`, `src/db.rs` | Library |
+
+Settings, themes, covers and the library live in `%LOCALAPPDATA%\Rustify`.
 
 ## How it behaves
 
@@ -38,3 +55,8 @@ Keys while playing: `space` pause, `n`/`p` next/previous, left/right seek 5 seco
 - Tracks whose file was deleted are marked missing, and come back if the file does.
 - The current and next song are held in RAM, still compressed, so a sleeping drive causes no gaps.
 - Playback follows the default sound device when it changes.
+
+## Credits
+
+Interface made with [Slint](https://slint.dev). Icons by [Lucide](https://lucide.dev) (ISC), font
+[Inter](https://rsms.me/inter/) (OFL).

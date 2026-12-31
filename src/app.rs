@@ -1,0 +1,1252 @@
+//! Connects the interface to the library, the player and the settings.
+
+mod catalogue;
+mod models;
+mod visualizer;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Context, Result};
+use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
+
+use crate::covers::{Backdrop, BackdropJob, Covers, Done, Size, Source};
+use crate::db::{Library, Track};
+use crate::player::{Command, Player, Repeat, State};
+use crate::settings::{Background, Settings};
+use crate::theme::{self, Look, Rgb, Theme};
+use crate::{clock, data_dir, memory, scanner, volume, window};
+use catalogue::{artist_name, summary, Catalogue};
+use models::{CardItem, CardModel, CoverStore, SongModel};
+use visualizer::Visualizer;
+
+// The interface code Slint generates.
+#[allow(clippy::all)]
+mod ui {
+    slint::include_modules!();
+}
+
+/// A song counts as played after this long.
+const PLAYED_AFTER: Duration = Duration::from_secs(20);
+const TOAST_TIME: Duration = Duration::from_secs(4);
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Runs `action` with the app, on the interface's thread.
+fn with_app(action: impl FnOnce(&mut App)) {
+    APP.with_borrow_mut(|app| {
+        if let Some(app) = app {
+            action(app);
+        }
+    });
+}
+
+/// The same, from any thread.
+fn send_to_app(action: impl FnOnce(&mut App) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with_app(action));
+}
+
+pub fn run() -> Result<()> {
+    let data = data_dir()?;
+    std::fs::create_dir_all(&data)?;
+    let settings = Settings::load(&data.join("settings.toml"));
+    let frosted = choose_renderer(settings.light_renderer)?;
+
+    let app = App::new(data, settings)?;
+    app.ui.global::<ui::Theme>().set_frosted(frosted);
+    let window = app.ui.clone_strong();
+    APP.set(Some(app));
+    with_app(App::start);
+    window.show()?;
+    // The title bar can only be coloured once the window exists.
+    Timer::single_shot(Duration::from_millis(50), || {
+        with_app(|app| app.colour_title_bar())
+    });
+    slint::run_event_loop_until_quit()?;
+
+    with_app(|app| app.save());
+    APP.set(None);
+    Ok(())
+}
+
+/// Returns whether the renderer can draw frosted glass.
+fn choose_renderer(light: bool) -> Result<bool> {
+    let select = |name: &str| {
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name(name.into())
+            .select()
+    };
+    if cfg!(feature = "glass") && !light && select("skia").is_ok() {
+        return Ok(true);
+    }
+    select("femtovg")?;
+    Ok(false)
+}
+
+struct App {
+    ui: ui::MainWindow,
+    tray: Option<ui::Tray>,
+    data: PathBuf,
+    settings: Settings,
+    themes: Vec<(String, Theme, bool)>,
+    theme: Theme,
+    theme_changed: Option<SystemTime>,
+    song_accent: Option<Rgb>,
+    title_bar: Rgb,
+    fade_backdrop: bool,
+
+    library: Library,
+    catalogue: Catalogue,
+    player: Player,
+    covers: Rc<CoverStore>,
+    visualizer: Visualizer,
+
+    songs: Rc<SongModel>,
+    queue: Rc<SongModel>,
+    side_cards: Rc<CardModel>,
+    quick_cards: Rc<CardModel>,
+    recent_cards: Rc<CardModel>,
+    album_cards: Rc<CardModel>,
+    /// Whose cover heads the open list.
+    list_cover: Option<Track>,
+
+    history: Vec<String>,
+    history_at: usize,
+    current: Option<Track>,
+    /// Whether the current song was already counted as played.
+    counted: bool,
+    volume_before_mute: u8,
+
+    progress_timer: Timer,
+    visualizer_timer: Timer,
+    slow_timer: Timer,
+    save_timer: Timer,
+    toast_timer: Timer,
+}
+
+impl App {
+    fn new(data: PathBuf, settings: Settings) -> Result<Self> {
+        let library =
+            Library::open(&data.join("library.db")).context("could not open the library")?;
+        let catalogue = Catalogue::load(&library)?;
+        let ui = ui::MainWindow::new().context("could not open a window")?;
+
+        let covers = Rc::new(CoverStore::new(Covers::new(data.join("covers"), |done| {
+            send_to_app(|app| app.cover_done(done))
+        })));
+
+        // The engine may report several changes before the interface gets to look.
+        let waiting = Arc::new(AtomicBool::new(false));
+        let player = Player::new(settings.volume, move || {
+            if !waiting.swap(true, Ordering::AcqRel) {
+                let waiting = waiting.clone();
+                send_to_app(move |app| {
+                    waiting.store(false, Ordering::Release);
+                    app.refresh();
+                });
+            }
+        });
+
+        let theme = theme::built_in().remove(0).1;
+        let cards = |size| Rc::new(CardModel::new(covers.clone(), size));
+        Ok(Self {
+            tray: None,
+            themes: Vec::new(),
+            theme,
+            theme_changed: None,
+            song_accent: None,
+            title_bar: Rgb::default(),
+            fade_backdrop: false,
+            songs: Rc::new(SongModel::new(covers.clone(), true)),
+            queue: Rc::new(SongModel::new(covers.clone(), false)),
+            side_cards: cards(Size::Small),
+            quick_cards: cards(Size::Small),
+            recent_cards: cards(Size::Large),
+            album_cards: cards(Size::Large),
+            list_cover: None,
+            history: vec!["home".into()],
+            history_at: 0,
+            current: None,
+            counted: false,
+            volume_before_mute: settings.volume.max(10),
+            visualizer: Visualizer::new(),
+            progress_timer: Timer::default(),
+            visualizer_timer: Timer::default(),
+            slow_timer: Timer::default(),
+            save_timer: Timer::default(),
+            toast_timer: Timer::default(),
+            ui,
+            data,
+            settings,
+            library,
+            catalogue,
+            player,
+            covers,
+        })
+    }
+
+    fn state(&self) -> ui::App<'_> {
+        self.ui.global::<ui::App>()
+    }
+
+    fn start(&mut self) {
+        let state = self.state();
+        state.set_songs(ModelRc::from(self.songs.clone()));
+        state.set_queue(ModelRc::from(self.queue.clone()));
+        state.set_library(ModelRc::from(self.side_cards.clone()));
+        state.set_quick(ModelRc::from(self.quick_cards.clone()));
+        state.set_recent(ModelRc::from(self.recent_cards.clone()));
+        state.set_albums(ModelRc::from(self.album_cards.clone()));
+        state.set_levels(self.visualizer.model());
+        state.set_greeting(greeting(window::local_hour()).into());
+        state.set_volume(self.settings.volume as f32 / 100.0);
+        state.set_visualizer(self.settings.visualizer);
+        state.set_close_to_tray(self.settings.close_to_tray);
+        state.set_light_renderer(self.settings.light_renderer);
+        state.set_sidebar_open(self.settings.sidebar_open);
+        state.set_sidebar_width(self.settings.sidebar_width.clamp(200.0, 420.0));
+        state.set_show_albums(self.settings.show_albums);
+        self.ui
+            .global::<ui::Theme>()
+            .set_animations(self.settings.animations);
+        self.connect();
+
+        self.load_themes();
+        self.use_theme(&self.settings.theme.clone());
+        self.show_look();
+        self.apply_look(false);
+        self.show_library();
+        self.show_folders();
+        self.update_tray();
+
+        self.player.send(Command::SetRepeat(self.settings.repeat));
+        let last = self
+            .settings
+            .last_track
+            .and_then(|id| self.catalogue.index_of(id));
+        if let Some(last) = last {
+            let all = self.catalogue.tracks_for("songs");
+            let start = all.iter().position(|&index| index == last);
+            self.play(all, start, self.settings.shuffled, true);
+        }
+        if !self.library.roots().unwrap_or_default().is_empty() {
+            self.scan(None, true);
+        }
+    }
+
+    /// Wires up everything the interface can ask for.
+    fn connect(&self) {
+        let state = self.state();
+        macro_rules! on {
+            ($($event:ident ( $($arg:ident),* ) => $action:expr;)*) => {
+                $(state.$event(move |$($arg),*| {
+                    let action: fn(&mut App $(, on!(@any $arg))*) = $action;
+                    with_app(|app| action(app $(, $arg)*));
+                });)*
+            };
+            (@any $arg:ident) => { _ };
+        }
+        on! {
+            on_open(section) => |app, section: slint::SharedString| app.open(&section);
+            on_back() => |app| app.go(-1);
+            on_forward() => |app| app.go(1);
+            on_search(query) => |app, query: slint::SharedString| app.search(&query);
+            on_show_library(albums) => |app, albums: bool| {
+                app.settings.show_albums = albums;
+                app.state().set_show_albums(albums);
+                app.show_side_cards();
+                app.save_soon();
+            };
+            on_play_list(shuffled) => |app, shuffled: bool| {
+                let tracks = app.songs.indexes();
+                app.play(tracks, (!shuffled).then_some(0), shuffled, false);
+            };
+            on_play_index(row) => |app, row: i32| {
+                let tracks = app.songs.indexes();
+                app.play(tracks, Some(row as usize), app.settings.shuffled, false);
+            };
+            on_play_card(key) => |app, key: slint::SharedString| app.play_card(&key);
+            on_play_next(id) => |app, id: i32| app.play_next(id as i64);
+            on_toggle_like(id) => |app, id: i32| app.toggle_like(id as i64);
+            on_open_artist(id) => |app, id: i32| {
+                if let Some(key) = app.catalogue.artist_key(id as i64) {
+                    app.open(&key);
+                }
+            };
+            on_open_album(id) => |app, id: i32| {
+                if let Some(key) = app.catalogue.album_key_of(id as i64) {
+                    app.open(&key);
+                }
+            };
+
+            on_toggle_play() => |app| {
+                if app.current.is_some() {
+                    app.player.send(Command::TogglePause);
+                } else {
+                    app.play_card("songs");
+                }
+            };
+            on_next() => |app| app.player.send(Command::Next);
+            on_previous() => |app| app.player.send(Command::Previous);
+            on_seek(progress) => |app, progress: f32| {
+                let length = app.current.as_ref().and_then(|track| track.duration_ms);
+                if let Some(length) = length {
+                    let target = (length as f64 * progress as f64) as u64;
+                    app.state().set_progress(progress);
+                    app.player.send(Command::SeekTo(Duration::from_millis(target)));
+                }
+            };
+            on_seek_by(seconds) => |app, seconds: i32| {
+                app.player.send(Command::SeekBy(seconds as i64));
+            };
+            on_set_volume(volume) => |app, volume: f32| app.set_volume((volume * 100.0).round() as u8);
+            on_toggle_mute() => |app| {
+                if app.settings.volume > 0 {
+                    app.volume_before_mute = app.settings.volume;
+                    app.set_volume(0);
+                } else {
+                    app.set_volume(app.volume_before_mute);
+                }
+            };
+            on_toggle_shuffle() => |app| {
+                app.settings.shuffled = !app.settings.shuffled;
+                app.state().set_shuffled(app.settings.shuffled);
+                app.player.send(Command::ToggleShuffle);
+                app.save_soon();
+            };
+            on_cycle_repeat() => |app| {
+                app.settings.repeat = match app.settings.repeat {
+                    Repeat::Off => Repeat::All,
+                    Repeat::All => Repeat::One,
+                    Repeat::One => Repeat::Off,
+                };
+                app.player.send(Command::SetRepeat(app.settings.repeat));
+                // The engine sleeps through this one while nothing is queued.
+                app.show_repeat();
+                app.save_soon();
+            };
+            on_jump_to(index) => |app, index: i32| app.player.send(Command::JumpTo(index as usize));
+
+            on_pick_theme(id) => |app, id: slint::SharedString| {
+                app.use_theme(&id);
+                app.settings.look = app.theme.look;
+                app.show_look();
+                app.apply_look(true);
+                app.save_soon();
+            };
+            on_look_changed() => |app| {
+                app.read_look();
+                app.apply_look(false);
+                app.save_soon();
+            };
+            on_reset_look() => |app| {
+                app.settings.look = app.theme.look;
+                app.show_look();
+                app.apply_look(true);
+                app.save_soon();
+            };
+            on_import_theme() => |app| app.import_theme();
+            on_save_theme() => |app| app.save_theme();
+            on_open_themes() => |app| {
+                let folder = app.themes_folder();
+                let opened = std::fs::create_dir_all(&folder)
+                    .and_then(|()| std::process::Command::new("explorer").arg(folder).spawn());
+                if opened.is_err() {
+                    app.toast("Could not open the themes folder");
+                }
+            };
+            on_delete_theme(id) => |app, id: slint::SharedString| app.delete_theme(&id);
+            on_pick_background(background) => |app, background: ui::Background| {
+                match background {
+                    ui::Background::Song => app.set_background(Background::Song),
+                    ui::Background::Theme => app.set_background(Background::Theme),
+                    ui::Background::Picture => app.pick_picture(),
+                }
+            };
+
+            on_add_folder() => |app| app.add_folder();
+            on_rescan() => |app| app.scan(None, false);
+            on_setting_changed() => |app| {
+                let state = app.state();
+                let (visualizer, tray, light) =
+                    (state.get_visualizer(), state.get_close_to_tray(), state.get_light_renderer());
+                let (open, width) = (state.get_sidebar_open(), state.get_sidebar_width());
+                let animations = app.ui.global::<ui::Theme>().get_animations();
+                app.settings.visualizer = visualizer;
+                app.settings.close_to_tray = tray;
+                app.settings.light_renderer = light;
+                app.settings.sidebar_open = open;
+                app.settings.sidebar_width = width;
+                app.settings.animations = animations;
+                app.update_tray();
+                app.update_timers();
+                app.save_soon();
+            };
+        }
+
+        self.ui.window().on_close_requested(|| {
+            let mut stay = false;
+            with_app(|app| stay = app.settings.close_to_tray && app.tray.is_some());
+            if !stay {
+                let _ = slint::quit_event_loop();
+            }
+            CloseRequestResponse::HideWindow
+        });
+    }
+
+    // ---- Pages ----
+
+    fn open(&mut self, section: &str) {
+        if self.history[self.history_at] != section {
+            self.history.truncate(self.history_at + 1);
+            self.history.push(section.into());
+            self.history_at += 1;
+        }
+        self.show(section);
+    }
+
+    fn go(&mut self, by: isize) {
+        let Some(at) = self.history_at.checked_add_signed(by) else {
+            return;
+        };
+        if let Some(section) = self.history.get(at).cloned() {
+            self.history_at = at;
+            self.show(&section);
+        }
+    }
+
+    fn show(&mut self, section: &str) {
+        let page = match section {
+            "home" => ui::Page::Home,
+            "settings" => ui::Page::Settings,
+            "search" => ui::Page::Search,
+            _ => ui::Page::Tracks,
+        };
+        match page {
+            ui::Page::Tracks | ui::Page::Search => self.show_list(section),
+            ui::Page::Settings => self.show_folders(),
+            ui::Page::Home => {}
+        }
+        let state = self.state();
+        if page != ui::Page::Search {
+            state.set_query("".into());
+        }
+        state.set_page(page);
+        state.set_section(section.into());
+        state.set_can_go_back(self.history_at > 0);
+        state.set_can_go_forward(self.history_at + 1 < self.history.len());
+        self.update_timers();
+    }
+
+    fn section(&self) -> &str {
+        &self.history[self.history_at]
+    }
+
+    fn show_list(&mut self, section: &str) {
+        let indexes = if section == "search" {
+            self.catalogue.search(&self.state().get_query())
+        } else {
+            self.catalogue.tracks_for(section)
+        };
+        let tracks = self.catalogue.tracks();
+        let (title, icon) = match section.split_once(':') {
+            Some(("artist", name)) => (name.to_string(), "artist"),
+            Some(("album", _)) => {
+                let album = indexes.first().and_then(|&i| tracks[i].album.clone());
+                (album.unwrap_or_default(), "album")
+            }
+            _ => match section {
+                "liked" => ("Liked Songs".into(), "liked"),
+                "recent" => ("Recently played".into(), "recent"),
+                "search" => ("Results".into(), "songs"),
+                _ => ("All songs".into(), "songs"),
+            },
+        };
+        self.list_cover = match icon {
+            "artist" | "album" => indexes.first().map(|&i| tracks[i].clone()),
+            _ => None,
+        };
+
+        let state = self.state();
+        state.set_list_title(title.as_str().into());
+        state.set_list_subtitle(summary(indexes.iter().map(|&i| &tracks[i])).into());
+        state.set_list_seed(seed(section));
+        state.set_list_icon(self.icon(icon));
+        self.songs.set(tracks.clone(), indexes);
+        self.show_list_cover();
+    }
+
+    fn show_list_cover(&self) {
+        let cover = self
+            .list_cover
+            .as_ref()
+            .map(|track| self.covers.get(track, Size::Large));
+        self.state().set_list_cover(cover.unwrap_or_default());
+    }
+
+    fn icon(&self, name: &str) -> Image {
+        let icons = self.ui.global::<ui::Icons>();
+        match name {
+            "artist" => icons.get_artist(),
+            "album" => icons.get_album(),
+            "liked" => icons.get_liked(),
+            "recent" => icons.get_recent(),
+            _ => icons.get_songs(),
+        }
+    }
+
+    fn search(&mut self, query: &str) {
+        if query.trim().is_empty() {
+            if self.section() == "search" {
+                self.go(-1);
+            }
+        } else {
+            self.open("search");
+        }
+    }
+
+    /// Fills everything that depends on which songs exist.
+    fn show_library(&mut self) {
+        self.show_side_cards();
+        let tracks = self.catalogue.tracks();
+
+        let mut quick = vec![
+            CardItem {
+                key: "liked".into(),
+                title: "Liked Songs".into(),
+                subtitle: crate::count(self.catalogue.tracks_for("liked").len()),
+                cover: None,
+                seed: 320,
+            },
+            CardItem {
+                key: "songs".into(),
+                title: "All songs".into(),
+                subtitle: crate::count(tracks.len()),
+                cover: None,
+                seed: 235,
+            },
+        ];
+        quick.extend(self.catalogue.artists().iter().take(4).cloned());
+        let empty = tracks.is_empty();
+        self.quick_cards.set(if empty { Vec::new() } else { quick });
+        self.album_cards
+            .set(self.catalogue.albums().iter().take(12).cloned().collect());
+        self.show_recent_cards();
+
+        self.state().set_empty(empty);
+        self.state()
+            .set_library_summary(summary(tracks.iter()).into());
+        let section = self.section().to_string();
+        if !matches!(section.as_str(), "home" | "settings") {
+            self.show_list(&section);
+        }
+    }
+
+    fn show_side_cards(&self) {
+        self.side_cards.set(if self.settings.show_albums {
+            self.catalogue.albums().to_vec()
+        } else {
+            self.catalogue.artists().to_vec()
+        });
+    }
+
+    fn show_recent_cards(&self) {
+        let tracks = self.catalogue.tracks();
+        let cards = self.catalogue.jump_back_in().into_iter().map(|index| {
+            let track = &tracks[index];
+            CardItem {
+                key: format!("track:{}", track.id),
+                title: track.title.clone(),
+                subtitle: artist_name(track).into(),
+                cover: Some(track.clone()),
+                seed: track.id as i32 * 47,
+            }
+        });
+        self.recent_cards.set(cards.collect());
+    }
+
+    // ---- Playing ----
+
+    fn play(&mut self, indexes: Vec<usize>, start: Option<usize>, shuffled: bool, paused: bool) {
+        if indexes.is_empty() {
+            return;
+        }
+        let tracks = self.catalogue.tracks();
+        if !paused && self.settings.shuffled != shuffled {
+            self.settings.shuffled = shuffled;
+            self.save_soon();
+        }
+        self.player.send(Command::Play {
+            tracks: indexes.iter().map(|&index| tracks[index].clone()).collect(),
+            start,
+            shuffled,
+            paused,
+        });
+    }
+
+    fn play_card(&mut self, key: &str) {
+        let id = key.strip_prefix("track:").and_then(|id| id.parse().ok());
+        if let Some(index) = id.and_then(|id| self.catalogue.index_of(id)) {
+            let shelf = self.catalogue.jump_back_in();
+            let start = shelf.iter().position(|&other| other == index);
+            self.play(shelf, start, false, false);
+        } else {
+            let shuffled = key == "songs";
+            self.play(
+                self.catalogue.tracks_for(key),
+                (!shuffled).then_some(0),
+                shuffled,
+                false,
+            );
+        }
+    }
+
+    fn play_next(&mut self, id: i64) {
+        let Some(track) = self.catalogue.get(id).cloned() else {
+            return;
+        };
+        if self.current.is_some() {
+            self.toast(&format!("{} plays next", track.title));
+            self.player.send(Command::PlayNext(Box::new(track)));
+        } else if let Some(index) = self.catalogue.index_of(id) {
+            self.play(vec![index], Some(0), false, false);
+        }
+    }
+
+    fn toggle_like(&mut self, id: i64) {
+        let Some(liked) = self.catalogue.get(id).map(|track| track.liked_at.is_none()) else {
+            return;
+        };
+        if let Err(error) = self.library.set_liked(id, liked) {
+            self.toast(&format!("Could not save that: {error}"));
+            return;
+        }
+        self.catalogue.set_liked(id, liked);
+        self.songs.update_track(self.catalogue.tracks().clone(), id);
+        self.show_current();
+        let likes = self.catalogue.tracks_for("liked").len();
+        self.quick_cards.set_subtitle("liked", &crate::count(likes));
+        if self.section() == "liked" {
+            self.show_list("liked");
+        }
+    }
+
+    fn set_volume(&mut self, volume: u8) {
+        self.settings.volume = volume.min(100);
+        self.state().set_volume(self.settings.volume as f32 / 100.0);
+        self.player.send(Command::SetVolume(self.settings.volume));
+        self.save_soon();
+    }
+
+    /// Shows what the player is doing now.
+    fn refresh(&mut self) {
+        let status = self.player.status();
+        for message in &status.messages {
+            self.toast(message);
+        }
+
+        let current = status.current().cloned();
+        let changed = current.as_ref().map(|track| track.id) != self.current.as_ref().map(|t| t.id);
+        self.current = current;
+        let state = self.state();
+        state.set_playing(matches!(status.state, State::Playing | State::Loading));
+        if self.current.is_some() {
+            state.set_shuffled(status.shuffled);
+        }
+        self.show_repeat();
+        if let Some(tray) = &self.tray {
+            tray.set_playing(state.get_playing());
+        }
+        self.queue.set(
+            status.tracks.clone(),
+            status.upcoming.iter().take(200).copied().collect(),
+        );
+
+        if changed {
+            self.counted = false;
+            self.show_current();
+            self.show_cover();
+            self.paint(true);
+            self.settings.last_track = self.current.as_ref().map(|track| track.id);
+            self.save_soon();
+        }
+        self.show_position();
+        self.update_timers();
+    }
+
+    fn show_repeat(&self) {
+        self.state().set_repeat(match self.settings.repeat {
+            Repeat::Off => ui::RepeatMode::Off,
+            Repeat::All => ui::RepeatMode::All,
+            Repeat::One => ui::RepeatMode::One,
+        });
+    }
+
+    fn show_current(&self) {
+        let state = self.state();
+        state.set_has_track(self.current.is_some());
+        state.set_current(match &self.current {
+            Some(track) => ui::Current {
+                id: track.id as i32,
+                title: track.title.as_str().into(),
+                artist: artist_name(track).into(),
+                album: track.album.as_deref().unwrap_or_default().into(),
+                liked: self
+                    .catalogue
+                    .get(track.id)
+                    .is_some_and(|t| t.liked_at.is_some()),
+            },
+            None => ui::Current {
+                id: -1,
+                ..Default::default()
+            },
+        });
+        let length = self.current.as_ref().and_then(|track| track.duration_ms);
+        state.set_length(length.map_or("-:--".into(), |ms| clock(ms).into()));
+    }
+
+    fn show_cover(&self) {
+        let cover = self
+            .current
+            .as_ref()
+            .map(|track| self.covers.get(track, Size::Large));
+        self.state().set_cover(cover.unwrap_or_default());
+    }
+
+    fn show_position(&mut self) {
+        let Some(track) = &self.current else {
+            return;
+        };
+        let position = self.player.position();
+        let ms = position.as_millis() as i64;
+        if !self.counted && position >= PLAYED_AFTER {
+            self.counted = true;
+            let id = track.id;
+            if self.library.mark_played(id).is_ok() {
+                self.catalogue.mark_played(id);
+                // Not while the page is open, so cards don't move under the mouse.
+                if self.section() != "home" {
+                    self.show_recent_cards();
+                }
+            }
+        }
+        if self.ui.window().is_minimized() {
+            return;
+        }
+        let state = self.state();
+        state.set_position(clock(ms).into());
+        let length = self.current.as_ref().and_then(|track| track.duration_ms);
+        state.set_progress(length.map_or(0.0, |length| ms as f32 / length.max(1) as f32));
+    }
+
+    /// Timers only run while there is something to update, so an idle app uses no CPU.
+    fn update_timers(&mut self) {
+        let playing = self.state().get_playing();
+        run_while(playing, &self.progress_timer, 250, |app| {
+            app.show_position();
+            app.update_timers();
+        });
+
+        let visible = self.ui.window().is_visible() && !self.ui.window().is_minimized();
+        let dancing = playing || !self.visualizer.is_still();
+        let ring = self.settings.visualizer && self.settings.animations;
+        let ring = ring && visible && dancing && self.section() == "home";
+        run_while(ring, &self.visualizer_timer, 33, |app| {
+            let playing = app.state().get_playing();
+            app.visualizer
+                .update(playing.then(|| app.player.tap().read()));
+            if !playing {
+                app.update_timers();
+            }
+        });
+
+        let slow = self.section() == "settings" || self.theme_changed.is_some();
+        run_while(slow && visible, &self.slow_timer, 1000, |app| {
+            if app.section() == "settings" {
+                app.show_memory();
+            }
+            app.reload_theme();
+        });
+        if self.section() == "settings" {
+            self.show_memory();
+        }
+    }
+
+    fn show_memory(&self) {
+        let used = memory::used().map_or("unknown".into(), |b| {
+            format!("{:.0} MB", b as f64 / 1048576.0)
+        });
+        self.state().set_memory(used.into());
+    }
+
+    // ---- Covers and backgrounds ----
+
+    fn cover_done(&mut self, done: Done) {
+        match done {
+            Done::Cover(id, size, picture) => {
+                self.covers.arrived(id, size, picture);
+                self.songs.cover_arrived(id);
+                self.queue.cover_arrived(id);
+                for cards in [
+                    &self.side_cards,
+                    &self.quick_cards,
+                    &self.recent_cards,
+                    &self.album_cards,
+                ] {
+                    cards.cover_arrived(id);
+                }
+                if size == Size::Large {
+                    if self.current.as_ref().is_some_and(|track| track.id == id) {
+                        self.show_cover();
+                    }
+                    if self.list_cover.as_ref().is_some_and(|track| track.id == id) {
+                        self.show_list_cover();
+                    }
+                }
+            }
+            Done::Backdrop(backdrop) => self.show_backdrop(backdrop),
+        }
+    }
+
+    fn show_backdrop(&mut self, backdrop: Backdrop) {
+        let picture = Image::from_rgb8(backdrop.picture);
+        let state = self.state();
+        let shows_b = state.get_backdrop_shows_b();
+        // Fading puts it on the hidden layer first, a slider changes the visible one directly.
+        if shows_b == self.fade_backdrop {
+            state.set_backdrop_a(picture);
+        } else {
+            state.set_backdrop_b(picture);
+        }
+        if self.fade_backdrop {
+            state.set_backdrop_shows_b(!shows_b);
+            self.fade_backdrop = false;
+        }
+        self.song_accent = backdrop.accent;
+        self.title_bar = backdrop.top;
+        self.show_accent();
+        self.colour_title_bar();
+    }
+
+    fn paint(&mut self, fade: bool) {
+        self.fade_backdrop |= fade;
+        let current = || self.current.clone().map(Box::new);
+        let source = match self.settings.background {
+            Background::Song => current().map_or(Source::None, Source::Cover),
+            Background::Theme => Source::None,
+            Background::Picture => self
+                .settings
+                .picture
+                .clone()
+                .map_or(Source::None, Source::Picture),
+        };
+        let accent_from = self.settings.look.song_accent.then(current).flatten();
+        self.covers.worker().paint(BackdropJob {
+            theme: self.theme.clone(),
+            look: self.settings.look,
+            source,
+            accent_from,
+        });
+    }
+
+    fn colour_title_bar(&self) {
+        window::colour_title_bar(self.ui.window(), self.title_bar, self.theme.text);
+    }
+
+    fn set_background(&mut self, background: Background) {
+        self.settings.background = background;
+        self.state().set_background(match background {
+            Background::Song => ui::Background::Song,
+            Background::Theme => ui::Background::Theme,
+            Background::Picture => ui::Background::Picture,
+        });
+        self.paint(true);
+        self.save_soon();
+    }
+
+    fn pick_picture(&mut self) {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Pick a background")
+            .add_filter("Pictures", &["jpg", "jpeg", "png", "webp"]);
+        ask(
+            move || dialog.pick_file(),
+            |app, path| {
+                app.settings.picture = Some(path);
+                app.set_background(Background::Picture);
+            },
+        );
+    }
+
+    // ---- Themes ----
+
+    fn themes_folder(&self) -> PathBuf {
+        self.data.join("themes")
+    }
+
+    fn load_themes(&mut self) {
+        let built_in = theme::built_in()
+            .into_iter()
+            .map(|(id, theme)| (id, theme, false));
+        let installed = theme::installed(&self.themes_folder());
+        let installed = installed.into_iter().map(|(id, theme)| (id, theme, true));
+        self.themes = built_in.chain(installed).collect();
+        let cards = self.themes.iter().map(|(id, theme, custom)| ui::ThemeCard {
+            id: id.as_str().into(),
+            name: theme.name.as_str().into(),
+            author: theme.author.as_str().into(),
+            first: theme.gradient(0.0).to_slint(),
+            second: theme.gradient(0.5).to_slint(),
+            third: theme.gradient(1.0).to_slint(),
+            accent: theme.accent.to_slint(),
+            panel: theme.panel.to_slint(),
+            text: theme.text.to_slint(),
+            custom: *custom,
+        });
+        self.state()
+            .set_themes(ModelRc::new(cards.collect::<VecModel<_>>()));
+    }
+
+    /// Falls back to the default when the theme is gone.
+    fn use_theme(&mut self, id: &str) {
+        let found = self.themes.iter().find(|(other, ..)| other == id);
+        let Some((id, theme, custom)) = found.or(self.themes.first()).cloned() else {
+            return;
+        };
+        let file = self.themes_folder().join(&id);
+        self.theme_changed = custom.then(|| modified(&file)).flatten();
+        self.state().set_theme(id.as_str().into());
+        self.settings.theme = id;
+        self.theme = theme;
+        self.update_timers();
+    }
+
+    /// Picks up edits to the theme file while the app is running.
+    fn reload_theme(&mut self) {
+        let Some(before) = self.theme_changed else {
+            return;
+        };
+        let file = self.themes_folder().join(&self.settings.theme);
+        let Some(now) = modified(&file).filter(|&now| now != before) else {
+            return;
+        };
+        self.theme_changed = Some(now);
+        match theme::load(&file) {
+            Ok(theme) => {
+                self.settings.look = theme.look;
+                self.theme = theme;
+                self.load_themes();
+                self.show_look();
+                self.apply_look(true);
+                self.save_soon();
+            }
+            Err(error) => self.toast(&format!("Theme not reloaded: {error:#}")),
+        }
+    }
+
+    /// Puts the saved look on the sliders.
+    fn show_look(&self) {
+        let look = &self.settings.look;
+        let state = self.state();
+        state.set_transparency(look.transparency);
+        state.set_glass_blur(look.glass_blur);
+        state.set_backdrop_blur(look.background_blur);
+        state.set_brightness(look.brightness);
+        state.set_contrast(look.contrast);
+        state.set_saturation(look.saturation);
+        state.set_rounding(look.rounding);
+        state.set_song_colours(look.strength);
+        state.set_song_accent(look.song_accent);
+        state.set_background(match self.settings.background {
+            Background::Song => ui::Background::Song,
+            Background::Theme => ui::Background::Theme,
+            Background::Picture => ui::Background::Picture,
+        });
+    }
+
+    fn read_look(&mut self) {
+        let state = self.state();
+        let look = Look {
+            transparency: state.get_transparency(),
+            glass_blur: state.get_glass_blur(),
+            background_blur: state.get_backdrop_blur(),
+            brightness: state.get_brightness(),
+            contrast: state.get_contrast(),
+            saturation: state.get_saturation(),
+            rounding: state.get_rounding(),
+            strength: state.get_song_colours(),
+            song_accent: state.get_song_accent(),
+        };
+        self.settings.look = look;
+    }
+
+    fn apply_look(&mut self, fade: bool) {
+        let look = &self.settings.look;
+        let colours = self.ui.global::<ui::Theme>();
+        colours.set_text(self.theme.text.to_slint());
+        colours.set_panel(self.theme.panel.to_slint());
+        colours.set_base(
+            self.theme
+                .gradient(0.5)
+                .mix(self.theme.panel, 0.5)
+                .to_slint(),
+        );
+        colours.set_dark(self.theme.text.luminance() > 0.5);
+        colours.set_panel_opacity(0.05 + 0.9 * (1.0 - look.transparency));
+        colours.set_glass_blur(look.glass_blur * 56.0);
+        colours.set_radius(look.rounding * 32.0);
+        self.show_accent();
+        self.paint(fade);
+    }
+
+    fn show_accent(&self) {
+        let song = self.song_accent.filter(|_| self.settings.look.song_accent);
+        let accent = song.unwrap_or(self.theme.accent);
+        let colours = self.ui.global::<ui::Theme>();
+        colours.set_accent(accent.to_slint());
+        colours.set_on_accent(accent.readable_on_top().to_slint());
+    }
+
+    fn import_theme(&mut self) {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Import a theme")
+            .add_filter("Themes", &["toml", "ini"]);
+        ask(
+            move || dialog.pick_file(),
+            |app, path| {
+                let imported = theme::load(&path)
+                    .and_then(|theme| theme::install(&app.themes_folder(), &theme));
+                match imported {
+                    Ok(id) => app.switch_to_installed(&id, "Theme imported"),
+                    Err(error) => app.toast(&format!("Could not import that: {error:#}")),
+                }
+            },
+        );
+    }
+
+    fn save_theme(&mut self) {
+        let theme = Theme {
+            name: format!("My {}", self.theme.name.trim_start_matches("My ")),
+            look: self.settings.look,
+            ..self.theme.clone()
+        };
+        match theme::install(&self.themes_folder(), &theme) {
+            Ok(id) => self.switch_to_installed(&id, "Saved as a new theme"),
+            Err(error) => self.toast(&format!("Could not save the theme: {error:#}")),
+        }
+    }
+
+    fn switch_to_installed(&mut self, id: &str, message: &str) {
+        self.load_themes();
+        self.use_theme(id);
+        self.settings.look = self.theme.look;
+        self.show_look();
+        self.apply_look(true);
+        self.save_soon();
+        self.toast(message);
+    }
+
+    fn delete_theme(&mut self, id: &str) {
+        // Only ever a file listed from the folder itself.
+        if !self
+            .themes
+            .iter()
+            .any(|(other, _, custom)| *custom && other == id)
+        {
+            return;
+        }
+        match std::fs::remove_file(self.themes_folder().join(id)) {
+            Ok(()) => self.load_themes(),
+            Err(error) => self.toast(&format!("Could not delete the theme: {error}")),
+        }
+    }
+
+    // ---- Library ----
+
+    fn show_folders(&self) {
+        let drives = volume::online();
+        let roots = self.library.roots().unwrap_or_default();
+        let folders = roots.iter().map(|(serial, path)| match drives.get(serial) {
+            Some(mount) => volume::display(&mount.join(path)).into(),
+            None => slint::format!("{path} (drive not connected)"),
+        });
+        self.state()
+            .set_folders(ModelRc::new(folders.collect::<VecModel<_>>()));
+    }
+
+    fn add_folder(&mut self) {
+        let dialog = rfd::FileDialog::new().set_title("Pick your music folder");
+        ask(
+            move || dialog.pick_folder(),
+            |app, folder| app.scan(Some(folder), false),
+        );
+    }
+
+    /// Scans one folder, or all known ones, without holding up the interface.
+    fn scan(&mut self, folder: Option<PathBuf>, quiet: bool) {
+        if self.state().get_scanning() {
+            return;
+        }
+        self.state().set_scanning(true);
+        let database = self.data.join("library.db");
+        std::thread::spawn(move || {
+            let result = scan_folders(&database, folder);
+            send_to_app(move |app| app.scanned(result, quiet));
+        });
+    }
+
+    fn scanned(&mut self, result: Result<scanner::Report>, quiet: bool) {
+        self.state().set_scanning(false);
+        let report = match result {
+            Ok(report) => report,
+            Err(error) => {
+                if !quiet {
+                    self.toast(&format!("Scan failed: {error:#}"));
+                }
+                return;
+            }
+        };
+        let changed = report.added + report.updated + report.missing;
+        if changed > 0 {
+            match Catalogue::load(&self.library) {
+                Ok(catalogue) => self.catalogue = catalogue,
+                Err(error) => self.toast(&format!("Could not read the library: {error:#}")),
+            }
+            if report.updated > 0 {
+                self.covers.forget();
+            }
+            self.show_library();
+            self.show_current();
+        }
+        self.show_folders();
+        if !quiet || report.added > 0 {
+            self.toast(&match (report.added, report.missing) {
+                (0, 0) => "Your library is up to date".to_string(),
+                (added, 0) => format!("{} added", crate::count(added)),
+                (0, missing) => format!("{} gone", crate::count(missing)),
+                (added, missing) => format!("{} added, {missing} gone", crate::count(added)),
+            });
+        }
+    }
+
+    // ---- The rest ----
+
+    fn update_tray(&mut self) {
+        if !self.settings.close_to_tray {
+            self.tray = None;
+            return;
+        }
+        if self.tray.is_some() {
+            return;
+        }
+        let tray = ui::Tray::new().and_then(|tray| {
+            tray.on_open(|| {
+                with_app(|app| {
+                    let _ = app.ui.show();
+                    app.ui.window().set_minimized(false);
+                    app.update_timers();
+                })
+            });
+            tray.on_toggle_play(|| with_app(|app| app.player.send(Command::TogglePause)));
+            tray.on_next(|| with_app(|app| app.player.send(Command::Next)));
+            tray.on_quit(|| {
+                let _ = slint::quit_event_loop();
+            });
+            tray.show()?;
+            Ok(tray)
+        });
+        match tray {
+            Ok(tray) => self.tray = Some(tray),
+            Err(error) => self.toast(&format!("No tray icon: {error}")),
+        }
+    }
+
+    fn toast(&self, message: &str) {
+        self.state().set_toast(message.into());
+        self.toast_timer
+            .start(TimerMode::SingleShot, TOAST_TIME, || {
+                with_app(|app| app.state().set_toast("".into()))
+            });
+    }
+
+    /// Waits for a quiet moment, so dragging a slider doesn't write the file over and over.
+    fn save_soon(&self) {
+        self.save_timer
+            .start(TimerMode::SingleShot, Duration::from_millis(800), || {
+                with_app(|app| app.save())
+            });
+    }
+
+    fn save(&self) {
+        if let Err(error) = self.settings.save(&self.data.join("settings.toml")) {
+            self.toast(&format!("Could not save your settings: {error:#}"));
+        }
+    }
+}
+
+fn run_while(wanted: bool, timer: &Timer, every_ms: u64, action: fn(&mut App)) {
+    if wanted && !timer.running() {
+        let every = Duration::from_millis(every_ms);
+        timer.start(TimerMode::Repeated, every, move || with_app(action));
+    } else if !wanted && timer.running() {
+        timer.stop();
+    }
+}
+
+/// Shows a file dialog on its own thread, so the interface keeps running behind it.
+fn ask(
+    dialog: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    then: impl FnOnce(&mut App, PathBuf) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        if let Some(path) = dialog() {
+            send_to_app(move |app| then(app, path));
+        }
+    });
+}
+
+fn scan_folders(database: &std::path::Path, folder: Option<PathBuf>) -> Result<scanner::Report> {
+    let mut library = Library::open(database)?;
+    let folders = match folder {
+        Some(folder) => vec![folder],
+        None => {
+            let drives = volume::online();
+            let roots = library.roots()?.into_iter();
+            roots
+                .filter_map(|(serial, path)| Some(drives.get(&serial)?.join(path)))
+                .collect()
+        }
+    };
+    let mut total = scanner::Report::default();
+    for folder in folders {
+        let report = scanner::scan(&mut library, &folder, |_| ())?;
+        total.added += report.added;
+        total.updated += report.updated;
+        total.missing += report.missing;
+    }
+    Ok(total)
+}
+
+fn modified(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn greeting(hour: u16) -> &'static str {
+    match hour {
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
+/// A steady colour for things without a cover.
+fn seed(text: &str) -> i32 {
+    text.bytes()
+        .fold(7, |sum: i32, b| (sum * 31 + b as i32) % 36_000)
+}

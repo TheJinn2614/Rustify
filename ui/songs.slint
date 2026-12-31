@@ -1,0 +1,204 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, Song } from "state.slint";
+import { Label, Icon, IconButton, Cover, NowPlaying, PillButton } from "widgets.slint";
+
+component SongRow inherits Rectangle {
+    in property <Song> song;
+    private property <bool> current: root.song.id == App.current.id;
+    private property <bool> lit: touch.has-hover || cover-touch.has-hover || like.has-hover;
+    private property <bool> wide: root.width > 640px;
+
+    height: 58px;
+
+    Rectangle {
+        x: 0;
+        width: parent.width - 14px;
+        height: 54px;
+        border-radius: Theme.small-radius;
+        background: root.current ? Theme.accent.with-alpha(0.16) : root.lit ? Theme.fill : transparent;
+        animate background { duration: Theme.quick; }
+
+        ContextMenuArea {
+            Menu {
+                MenuItem { title: "Play"; activated => { App.play-index(root.song.index); } }
+                MenuItem { title: "Play next"; activated => { App.play-next(root.song.id); } }
+                MenuItem { title: root.song.liked ? "Remove from Liked Songs" : "Add to Liked Songs"; activated => { App.toggle-like(root.song.id); } }
+                MenuSeparator { }
+                MenuItem { title: "Go to artist"; activated => { App.open-artist(root.song.id); } }
+                MenuItem { title: "Go to album"; enabled: root.song.album != ""; activated => { App.open-album(root.song.id); } }
+            }
+
+            touch := TouchArea {
+                double-clicked => { App.play-index(root.song.index); }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 12px;
+            spacing: 12px;
+
+            VerticalLayout {
+                alignment: center;
+                width: 40px;
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    Cover {
+                        source: root.song.cover;
+                        seed: root.song.id * 47;
+                    }
+                    Rectangle {
+                        border-radius: Theme.small-radius;
+                        background: #000000a0;
+                        opacity: root.lit ? 1 : 0;
+                        animate opacity { duration: Theme.quick; }
+                        Icon {
+                            source: root.current && App.playing ? @image-url("icons/pause-fill.svg") : @image-url("icons/play-fill.svg");
+                            size: 16px;
+                            tint: white;
+                        }
+                    }
+                    cover-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if root.current { App.toggle-play(); } else { App.play-index(root.song.index); }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 3;
+                alignment: center;
+                spacing: 3px;
+                Label {
+                    text: root.song.title;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: root.current ? Theme.accent : Theme.text;
+                }
+                Label { text: root.song.artist; color: Theme.muted; font-size: 12px; }
+            }
+
+            if root.wide: Label {
+                horizontal-stretch: 2;
+                width: root.width * 0.3;
+                text: root.song.album;
+                color: Theme.muted;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                NowPlaying { opacity: root.current ? 1 : 0; }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    opacity: root.song.liked || root.lit ? 1 : 0;
+                    Icon {
+                        source: root.song.liked ? @image-url("icons/heart-fill.svg") : @image-url("icons/heart.svg");
+                        size: 16px;
+                        tint: root.song.liked ? Theme.accent : Theme.muted;
+                    }
+                    like := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { App.toggle-like(root.song.id); }
+                    }
+                }
+            }
+
+            Label {
+                width: 44px;
+                horizontal-alignment: right;
+                text: root.song.length;
+                color: Theme.muted;
+            }
+        }
+    }
+}
+
+export component SongList inherits Rectangle {
+    ListView {
+        width: 100%;
+        height: 100%;
+        for song in App.songs: Rectangle {
+            height: song.id < 0 ? 120px : 58px;
+            if song.id >= 0: SongRow { width: parent.width; song: song; }
+        }
+    }
+}
+
+export component TracksPage inherits VerticalLayout {
+    spacing: 16px;
+
+    HorizontalLayout {
+        spacing: 20px;
+        height: 132px;
+
+        Rectangle {
+            width: 132px;
+            background: Theme.base;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #00000060;
+            drop-shadow-offset-y: 8px;
+            border-radius: Theme.radius * 0.8;
+            Cover {
+                border-radius: Theme.radius * 0.8;
+                source: App.list-cover;
+                seed: App.list-seed;
+                placeholder: App.list-icon;
+            }
+        }
+
+        VerticalLayout {
+            alignment: end;
+            spacing: 6px;
+            Label {
+                text: App.list-title;
+                font-family: Theme.display-font;
+                font-size: 34px;
+                font-weight: 700;
+            }
+            Label { text: App.list-subtitle; color: Theme.muted; }
+            Rectangle { height: 6px; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                PillButton {
+                    text: "Play";
+                    icon: @image-url("icons/play-fill.svg");
+                    primary: true;
+                    clicked => { App.play-list(false); }
+                }
+                PillButton {
+                    text: "Shuffle";
+                    icon: @image-url("icons/shuffle.svg");
+                    clicked => { App.play-list(true); }
+                }
+            }
+        }
+    }
+
+    SongList { }
+}
+
+export component SearchPage inherits VerticalLayout {
+    spacing: 14px;
+    HorizontalLayout {
+        height: 44px;
+        padding-left: 4px;
+        Label {
+            text: App.query == "" ? "Search your music" : App.list-title;
+            font-family: Theme.display-font;
+            font-size: 26px;
+            font-weight: 700;
+        }
+        Label { horizontal-alignment: right; text: App.list-subtitle; color: Theme.muted; }
+    }
+    SongList { }
+}

@@ -10,7 +10,7 @@ use rusqlite::{params, Connection};
 use crate::tags::Metadata;
 
 /// Bump this and add a step in `migrate` whenever the tables change.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE volumes (
@@ -54,6 +54,12 @@ CREATE TABLE tracks (
 );
 ";
 
+const SCHEMA_V2: &str = "
+ALTER TABLE tracks ADD COLUMN liked_at INTEGER;
+ALTER TABLE tracks ADD COLUMN played_at INTEGER;
+ALTER TABLE tracks ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0;
+";
+
 pub struct Library {
     conn: Connection,
 }
@@ -78,10 +84,13 @@ pub struct NewTrack {
     pub meta: Metadata,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Track {
+    pub id: i64,
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub album_artist: Option<String>,
     pub codec: String,
     pub duration_ms: Option<i64>,
     pub missing: bool,
@@ -89,6 +98,11 @@ pub struct Track {
     pub volume: String,
     /// Path of the file on that volume.
     pub rel_path: String,
+    /// Changes when the file does.
+    pub mtime: i64,
+    pub added_at: i64,
+    pub liked_at: Option<i64>,
+    pub played_at: Option<i64>,
 }
 
 pub struct Stats {
@@ -231,7 +245,8 @@ impl Library {
             .collect();
         let mut statement = self.conn.prepare(&format!(
             "SELECT t.title, t.artist, t.album, t.codec, t.duration_ms, t.missing,
-                    v.serial, t.rel_path
+                    v.serial, t.rel_path, t.id, t.mtime_ms, t.added_at, t.liked_at, t.played_at,
+                    t.album_artist
              FROM tracks t JOIN volumes v ON v.id = t.volume_id
              WHERE 1 {filter}
              ORDER BY t.artist IS NULL, t.artist COLLATE NOCASE, t.album COLLATE NOCASE,
@@ -253,10 +268,42 @@ impl Library {
                     missing: row.get(5)?,
                     volume: row.get(6)?,
                     rel_path: row.get(7)?,
+                    id: row.get(8)?,
+                    mtime: row.get(9)?,
+                    added_at: row.get(10)?,
+                    liked_at: row.get(11)?,
+                    played_at: row.get(12)?,
+                    album_artist: row.get(13)?,
                 });
             }
         }
         Ok((tracks, total))
+    }
+
+    pub fn set_liked(&self, track: i64, liked: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET liked_at = CASE WHEN ?2 THEN unixepoch() END WHERE id = ?1",
+            params![track, liked],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_played(&self, track: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET played_at = unixepoch(), play_count = play_count + 1 WHERE id = ?1",
+            [track],
+        )?;
+        Ok(())
+    }
+
+    /// Indexed folders, as volume serial and path on that volume.
+    pub fn roots(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT v.serial, r.rel_path FROM roots r JOIN volumes v ON v.id = r.volume_id
+             ORDER BY r.rel_path",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn stats(&self) -> Result<Stats> {
@@ -312,6 +359,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     );
     if version < 1 {
         tx.execute_batch(SCHEMA_V1)?;
+    }
+    if version < 2 {
+        tx.execute_batch(SCHEMA_V2)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
