@@ -3,7 +3,7 @@ import { Theme } from "theme.slint";
 import { App, Mark, OnlineSong } from "state.slint";
 import { Glass, Label, Icon, IconButton, Cover, PillButton } from "widgets.slint";
 
-component ProgressLine inherits Rectangle {
+export component ProgressLine inherits Rectangle {
     in property <float> progress;
     height: 3px;
     border-radius: 1.5px;
@@ -41,13 +41,15 @@ component PlayCover inherits Rectangle {
 /// A search result.
 export component OnlineRow inherits Rectangle {
     in property <OnlineSong> song;
+    /// Belongs to the song above it.
+    private property <bool> nested: root.song.mark == Mark.option;
     private property <bool> lit: touch.has-hover || cover.has-hover;
 
     height: 58px;
 
     Rectangle {
-        x: 0;
-        width: parent.width - 14px;
+        x: root.nested ? 40px : 0;
+        width: parent.width - 14px - self.x;
         height: 54px;
         border-radius: Theme.small-radius;
         background: root.lit ? Theme.fill : transparent;
@@ -82,7 +84,7 @@ export component OnlineRow inherits Rectangle {
             Label { text: root.song.detail; color: Theme.muted; font-size: 12px; overflow: clip; }
             VerticalLayout {
                 alignment: center;
-                width: 92px;
+                width: root.song.mark == Mark.info ? 0px : 92px;
                 Rectangle {
                     height: 36px;
                     if root.song.mark == Mark.free: IconButton {
@@ -91,6 +93,21 @@ export component OnlineRow inherits Rectangle {
                         label: "Download";
                         filled: root.lit;
                         clicked => { App.download(root.song.row); }
+                    }
+                    if root.nested: HorizontalLayout {
+                        alignment: end;
+                        spacing: 4px;
+                        IconButton {
+                            icon: @image-url("icons/globe.svg");
+                            label: "Listen in your browser";
+                            clicked => { App.hear-option(root.song.row); }
+                        }
+                        IconButton {
+                            icon: @image-url("icons/download.svg");
+                            label: "Use this one";
+                            filled: true;
+                            clicked => { App.pick-option(root.song.row); }
+                        }
                     }
                     if root.song.mark == Mark.owned: Icon {
                         x: parent.width - self.width - 9px;

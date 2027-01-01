@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::online::{lead, letters};
 use crate::tools;
 
+/// Reasons for failing that others look for.
+pub const PREVIEW: &str = "only a preview of it is available";
+pub const TOO_MANY: &str = "too many requests, try again in a while";
+
 /// Longest wait for the next sign of life.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Most songs taken from one link, since a channel can have thousands.
@@ -39,6 +43,8 @@ pub struct Hit {
     track: Option<String>,
     pub album: Option<String>,
     pub playlist_title: Option<String>,
+    /// For search results, what was searched for.
+    playlist_id: Option<String>,
     formats: Option<Vec<Format>>,
 }
 
@@ -249,7 +255,7 @@ fn is_version(text: &str) -> bool {
 }
 
 /// Takes "(Official Video)" and the like out, but keeps "(feat. Someone)".
-fn without_noise(title: &str) -> String {
+pub fn without_noise(title: &str) -> String {
     const NOISE: [&str; 20] = [
         "official",
         "music",
@@ -339,6 +345,41 @@ fn find(
         }
     });
     // One of the two sites being down is fine as long as the other answered.
+    if any {
+        Ok(())
+    } else {
+        result
+    }
+}
+
+/// Runs several searches on one site in one go. Each comes with how many results to get, and
+/// each result with the search it belongs to.
+pub fn search_many(
+    site: Site,
+    queries: &[(String, usize)],
+    stop: &AtomicBool,
+    mut each: impl FnMut(String, Hit),
+) -> Result<()> {
+    let mut command = Command::new(tools::get_ytdlp()?);
+    command
+        .args(["--ignore-config", "--no-warnings", "--ignore-errors"])
+        .args(["--flat-playlist", "--dump-json", "--"]);
+    let kind = match site {
+        Site::SoundCloud => "scsearch",
+        Site::YouTube => "ytsearch",
+    };
+    for (query, most) in queries {
+        command.arg(format!("{kind}{most}:{query}"));
+    }
+    let mut any = false;
+    let result = run(command, stop, |line| {
+        if let Ok(hit) = serde_json::from_str::<Hit>(line) {
+            any = true;
+            if let Some(query) = hit.playlist_id.clone() {
+                each(query, hit);
+            }
+        }
+    });
     if any {
         Ok(())
     } else {
@@ -500,10 +541,7 @@ fn run(mut command: Command, stop: &AtomicBool, mut each: impl FnMut(&str)) -> R
 fn explain(errors: &str) -> String {
     let lower = errors.to_lowercase();
     let known = [
-        (
-            "requested format is not available",
-            "only a preview of it is available",
-        ),
+        ("requested format is not available", PREVIEW),
         ("drm", "it is copy-protected"),
         ("private video", "it is private"),
         (
@@ -516,7 +554,7 @@ fn explain(errors: &str) -> String {
         ),
         ("in your country", "it is not available in your country"),
         ("geo restriction", "it is not available in your country"),
-        ("http error 429", "too many requests, try again in a while"),
+        ("http error 429", TOO_MANY),
         ("http error 404", "it is gone"),
         ("video unavailable", "it is gone"),
         ("getaddrinfo", "no internet connection"),

@@ -6,6 +6,7 @@ pub mod covers;
 pub mod db;
 pub mod decoder;
 pub mod download;
+pub mod import;
 pub mod install;
 pub mod media;
 pub mod memory;

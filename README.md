@@ -44,6 +44,11 @@ song or playlist from there. Downloads go into the music folder in the quality t
 title, artist and cover. Rustify fetches yt-dlp and Deno for this by itself, into
 `%LOCALAPPDATA%\Rustify\tools`, and keeps them up to date.
 
+*Import from Spotify* in the sidebar takes a playlist saved as CSV with [Exportify](https://exportify.app).
+Songs already in the library go straight into the new playlist. The rest are downloaded only if the artist
+(or YouTube on their behalf) posted them with the same title and length. Anything less certain is listed
+to choose from.
+
 ## Themes
 
 A theme is a small `.toml` file in `%LOCALAPPDATA%\Rustify\themes`. *Save current look* in the settings
@@ -59,6 +64,7 @@ makes one to start from. Edits to the active theme show up as soon as the file i
 | `src/player.rs` | Playback engine, on its own thread |
 | `src/covers.rs`, `src/online.rs` | Covers, from the files or from the internet |
 | `src/ytdlp.rs`, `src/download.rs`, `src/remux.rs` | Online search, and downloads into the library |
+| `src/import.rs`, `src/app/import.rs` | Playlists from Spotify |
 | `src/tools.rs` | Fetches and updates yt-dlp and Deno |
 | `src/backdrop.rs` | The blurred background |
 | `src/media.rs` | Media keys and the song in Windows' media controls |

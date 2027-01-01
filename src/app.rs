@@ -1,6 +1,7 @@
 //! Connects the interface to the library, the player and the settings.
 
 mod catalogue;
+mod import;
 mod models;
 mod online;
 mod visualizer;
@@ -23,6 +24,7 @@ use crate::settings::{Background, Settings, Side};
 use crate::theme::{self, Look, Rgb, Theme};
 use crate::{clock, data_dir, memory, scanner, volume, window};
 use catalogue::{artist_name, summary, Catalogue};
+use import::Importer;
 use models::{CardItem, CardModel, CoverStore, SongModel};
 use online::Online;
 use visualizer::Visualizer;
@@ -81,6 +83,7 @@ pub fn run() -> Result<()> {
     with_app(|app| {
         app.save();
         app.online.shut_down();
+        app.importer.shut_down();
     });
     APP.set(None);
     Ok(())
@@ -142,6 +145,7 @@ struct App {
     visualizer: Visualizer,
 
     online: Online,
+    importer: Importer,
 
     songs: Rc<SongModel>,
     queue: Rc<SongModel>,
@@ -196,6 +200,7 @@ impl App {
             }
         });
 
+        let online = Online::new(&data);
         let theme = theme::built_in().remove(0).1;
         let cards = |size| Rc::new(CardModel::new(covers.clone(), size));
         Ok(Self {
@@ -228,7 +233,8 @@ impl App {
             slow_timer: Timer::default(),
             save_timer: Timer::default(),
             toast_timer: Timer::default(),
-            online: Online::new(&data),
+            importer: Importer::new(online.import_rows()),
+            online,
             ui,
             data,
             settings,
@@ -275,6 +281,7 @@ impl App {
         self.update_tray();
 
         self.start_online();
+        self.start_importer();
         self.start_media_controls();
         self.player.send(Command::SetRepeat(self.settings.repeat));
         let last = self
@@ -321,6 +328,13 @@ impl App {
             on_retry_failed() => |app| app.retry_failed();
             on_clear_finished() => |app| app.clear_finished();
             on_play_song(track) => |app, track: i32| app.play_song(track as i64);
+            on_open_import() => |app| app.open_import();
+            on_begin_import() => |app| app.begin_import();
+            on_close_import() => |app| app.close_import();
+            on_filter_import() => |app| app.show_import();
+            on_pick_option(row) => |app, row: i32| app.pick_option(row as usize);
+            on_hear_option(row) => |app, row: i32| app.hear_option(row as usize);
+            on_retry_missing() => |app| app.retry_missing();
             on_search(query) => |app, query: slint::SharedString| app.search(&query);
             on_show_side(side) => |app, side: ui::Side| {
                 app.settings.side = match side {
@@ -544,6 +558,7 @@ impl App {
             "home" => ui::Page::Home,
             "settings" => ui::Page::Settings,
             "search" => ui::Page::Search,
+            "import" => ui::Page::Import,
             _ => ui::Page::Tracks,
         };
         self.songs.select_none();
@@ -555,6 +570,7 @@ impl App {
         match page {
             ui::Page::Tracks | ui::Page::Search => self.show_list(section),
             ui::Page::Settings => self.show_folders(),
+            ui::Page::Import => self.show_import(),
             ui::Page::Home => {}
         }
         let state = self.state();
@@ -714,7 +730,7 @@ impl App {
         self.state()
             .set_library_summary(summary(tracks.iter()).into());
         let section = self.section().to_string();
-        if !matches!(section.as_str(), "home" | "settings") {
+        if !matches!(section.as_str(), "home" | "settings" | "import") {
             self.show_list(&section);
         }
     }
@@ -1898,6 +1914,7 @@ impl App {
             none if none.is_empty() => std::fs::remove_file(downloads),
             left => std::fs::write(downloads, serde_json::to_string(&left).unwrap_or_default()),
         };
+        self.save_import();
     }
 }
 

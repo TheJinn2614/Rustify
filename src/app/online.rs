@@ -75,25 +75,29 @@ impl Pictures {
 
 /// What can be done with an online song right now.
 #[derive(Clone, Debug, PartialEq)]
-enum Mark {
+pub(super) enum Mark {
     Free,
     /// In the library, with this ID.
     Owned(i64),
     Preview,
     Busy(Step),
+    /// One of several uploads to choose from.
+    Option,
+    /// Nothing to do, its detail says it all.
+    Info,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Row {
-    source: String,
-    title: String,
-    artist: String,
-    detail: String,
-    picture: Option<String>,
-    mark: Mark,
+pub(super) struct Row {
+    pub source: String,
+    pub title: String,
+    pub artist: String,
+    pub detail: String,
+    pub picture: Option<String>,
+    pub mark: Mark,
 }
 
-struct RowModel {
+pub(super) struct RowModel {
     pictures: Rc<Pictures>,
     rows: RefCell<Vec<Row>>,
     /// Adds an empty row that clears the player bar.
@@ -129,7 +133,7 @@ impl RowModel {
     }
 
     /// Shows different rows, redrawing only what changed.
-    fn set(&self, rows: Vec<Row>) {
+    pub fn set(&self, rows: Vec<Row>) {
         let old = self.rows.replace(rows);
         let changed: Vec<usize> = {
             let new = self.rows.borrow();
@@ -179,6 +183,8 @@ impl Model for RowModel {
         let (mark, progress, track) = match &row.mark {
             Mark::Free => (ui::Mark::Free, 0.0, -1),
             Mark::Preview => (ui::Mark::Preview, 0.0, -1),
+            Mark::Option => (ui::Mark::Option, 0.0, -1),
+            Mark::Info => (ui::Mark::Info, 0.0, -1),
             Mark::Owned(track) | Mark::Busy(Step::Done(track)) => {
                 (ui::Mark::Owned, 1.0, *track as i32)
             }
@@ -230,6 +236,7 @@ pub struct Online {
     downloads: Downloads,
     entries: Vec<Entry>,
     panel: Rc<RowModel>,
+    import: Rc<RowModel>,
     /// Songs done and failed since the last time nothing was going on.
     finished: (usize, usize),
 }
@@ -242,6 +249,7 @@ impl Online {
         Self {
             results: Rc::new(RowModel::new(pictures.clone(), true)),
             panel: Rc::new(RowModel::new(pictures.clone(), false)),
+            import: Rc::new(RowModel::new(pictures.clone(), true)),
             pictures,
             hits: Vec::new(),
             asked: String::new(),
@@ -260,6 +268,19 @@ impl Online {
         self.pictures.arrived(url, picture);
         self.results.picture_arrived(url);
         self.panel.picture_arrived(url);
+        self.import.picture_arrived(url);
+    }
+
+    pub(super) fn import_rows(&self) -> Rc<RowModel> {
+        self.import.clone()
+    }
+
+    pub(super) fn step_of(&self, source: &str) -> Option<Step> {
+        self.entry(source).map(|entry| entry.step.clone())
+    }
+
+    pub(super) fn is_downloading(&self, source: &str) -> bool {
+        self.step_of(source).is_some_and(|step| !step.is_over())
     }
 
     fn entry(&self, source: &str) -> Option<&Entry> {
@@ -500,7 +521,7 @@ impl App {
     // ---- Downloading ----
 
     /// Whether there is somewhere to put songs. Says so if not.
-    fn can_download(&self) -> bool {
+    pub(super) fn can_download(&self) -> bool {
         match download::music_folder(&self.library) {
             Ok(_) => true,
             Err(error) => {
@@ -569,7 +590,7 @@ impl App {
             Mark::Owned(track) | Mark::Busy(Step::Done(track)) => {
                 let _ = self.library.place_in_playlist(playlist, track, place.1);
             }
-            Mark::Preview => {}
+            Mark::Preview | Mark::Option | Mark::Info => {}
             Mark::Free => {
                 if let Some(job) = download::job(hit, Some(place)) {
                     self.start_download(job);
@@ -586,7 +607,7 @@ impl App {
     }
 
     /// Queues a job, or a failed one again.
-    fn start_download(&mut self, mut job: Job) {
+    pub(super) fn start_download(&mut self, mut job: Job) {
         self.online
             .entries
             .retain(|entry| entry.job.source != job.source);
@@ -621,6 +642,7 @@ impl App {
             self.online.finished.1 += 1;
         }
         let (title, step) = (entry.job.title.clone(), entry.step.clone());
+        let source = entry.job.source.clone();
         if over {
             // Under what is still going, newest first, with the failed ones on top.
             let failed = matches!(step, Step::Failed(_));
@@ -639,12 +661,27 @@ impl App {
         if let Step::Done(_) = step {
             self.reload_library();
         }
+        let imported = if over {
+            let ours = self.import_download_over(&source, &step);
+            if ours && !matches!(step, Step::Done(_)) {
+                // The import page deals with it.
+                self.online.entries.retain(|entry| entry.job.id != id);
+                self.online.finished.1 = self.online.finished.1.saturating_sub(1);
+            }
+            ours
+        } else {
+            self.show_import();
+            false
+        };
         self.show_downloads();
         self.show_online_marks();
         if over {
             self.save_soon();
         }
-        if over && self.online.active() == 0 {
+        if imported {
+            // It has its own summary.
+            self.online.finished = (0, 0);
+        } else if over && self.online.active() == 0 {
             let message = match (std::mem::take(&mut self.online.finished), step) {
                 ((1, 0), _) => format!("Downloaded {title}"),
                 ((0, 1), Step::Failed(why)) => format!("Could not download {title}: {why}"),
@@ -662,6 +699,13 @@ impl App {
             let entry = self.online.entries.remove(row);
             self.online.downloads.cancel(entry.job.id);
             self.downloads_changed();
+        }
+    }
+
+    pub(super) fn cancel_source(&mut self, source: &str) {
+        let mut entries = self.online.entries.iter();
+        if let Some(row) = entries.position(|entry| entry.job.source == source) {
+            self.cancel_download(row);
         }
     }
 
@@ -714,12 +758,13 @@ impl App {
         if self.online.active() == 0 {
             self.online.finished = (0, 0);
         }
+        self.import_lost_downloads();
         self.show_downloads();
         self.show_online_marks();
         self.save_soon();
     }
 
-    fn show_downloads(&self) {
+    pub(super) fn show_downloads(&self) {
         let rows = self.online.entries.iter().map(|entry| {
             let detail = match &entry.step {
                 Step::Waiting => "Waiting".into(),
@@ -752,7 +797,7 @@ impl App {
 }
 
 /// Error messages start small, so they fit after a colon.
-fn sentence(text: &str) -> slint::SharedString {
+pub(super) fn sentence(text: &str) -> slint::SharedString {
     let mut letters = text.chars();
     let first = letters.next().map(|c| c.to_uppercase().to_string());
     format!("{}{}", first.unwrap_or_default(), letters.as_str()).into()

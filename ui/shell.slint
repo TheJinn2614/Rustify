@@ -85,7 +85,12 @@ component LibraryItem inherits Rectangle {
     }
 }
 
-component NewPlaylist inherits Rectangle {
+component SideAction inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    /// Something is going on behind it.
+    in property <bool> active;
+    callback clicked;
     height: 50px;
     Rectangle {
         x: 0;
@@ -94,10 +99,10 @@ component NewPlaylist inherits Rectangle {
         border-radius: Theme.small-radius;
         background: touch.has-hover ? Theme.fill : transparent;
         accessible-role: button;
-        accessible-label: "New playlist";
-        accessible-action-default => { App.new-playlist(); }
+        accessible-label: root.text;
+        accessible-action-default => { root.clicked(); }
         animate background { duration: Theme.quick; }
-        touch := TouchArea { mouse-cursor: pointer; clicked => { App.new-playlist(); } }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
         HorizontalLayout {
             padding: 4px;
             padding-left: 6px;
@@ -106,9 +111,9 @@ component NewPlaylist inherits Rectangle {
                 width: 38px;
                 border-radius: Theme.small-radius * 0.8;
                 background: Theme.fill-hover;
-                Icon { source: @image-url("icons/plus.svg"); tint: touch.has-hover ? Theme.accent : Theme.muted; }
+                Icon { source: root.icon; tint: root.active || touch.has-hover ? Theme.accent : Theme.muted; }
             }
-            Label { text: "New playlist"; font-weight: 600; color: touch.has-hover ? Theme.text : Theme.muted; }
+            Label { text: root.text; font-weight: 600; color: root.active || touch.has-hover ? Theme.text : Theme.muted; }
         }
     }
 }
@@ -377,7 +382,14 @@ export component Sidebar inherits Glass {
             Rectangle { horizontal-stretch: 1; }
         }
 
-        if App.side == Side.playlists: NewPlaylist { }
+        if App.side == Side.playlists: SideAction { icon: @image-url("icons/plus.svg"); text: "New playlist"; clicked => { App.new-playlist(); } }
+        if App.side == Side.playlists: SideAction {
+            icon: @image-url("icons/import.svg");
+            text: !App.has-import ? "Import from Spotify" : App.import-pending ? "Importing, " + round(App.import-progress * 100) + "%"
+                : App.import-check > 0 ? "Import, " + App.import-check + " to check" : "Spotify import";
+            active: App.has-import;
+            clicked => { App.open-import(); }
+        }
 
         ListView {
             vertical-stretch: 1;

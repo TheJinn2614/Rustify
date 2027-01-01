@@ -1,0 +1,101 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, ImportFilter } from "state.slint";
+import { Label, PillButton } from "widgets.slint";
+import { OnlineRow, ProgressLine } from "online.slint";
+
+component Filter inherits PillButton {
+    in property <ImportFilter> filter;
+    selected: App.import-filter == root.filter;
+    clicked => {
+        App.import-filter = root.filter;
+        App.filter-import();
+    }
+}
+
+export component ImportPage inherits VerticalLayout {
+    spacing: 14px;
+
+    HorizontalLayout {
+        height: 46px;
+        padding-left: 4px;
+        padding-right: 14px;
+        spacing: 10px;
+
+        // The name can be changed until it starts.
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: Theme.small-radius;
+            background: App.import-started ? transparent : Theme.fill;
+            border-width: App.import-started ? 0px : 1px;
+            border-color: name.has-focus ? Theme.accent.with-alpha(0.7) : Theme.edge;
+            clip: true;
+            name := TextInput {
+                x: App.import-started ? 0px : 14px;
+                width: parent.width - 28px;
+                text <=> App.import-name;
+                read-only: App.import-started;
+                enabled: !App.import-started;
+                color: Theme.text;
+                font-family: Theme.display-font;
+                font-size: 24px;
+                font-weight: 700;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.on-accent;
+            }
+        }
+        if !App.import-started: VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: App.import-wanted > 0 ? "Start, " + App.import-wanted + " to download" : "Make the playlist";
+                icon: @image-url("icons/download.svg");
+                primary: true;
+                clicked => { App.begin-import(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PillButton { text: App.import-started && !App.import-pending ? "Finish" : "Cancel"; clicked => { App.close-import(); } }
+        }
+    }
+
+    VerticalLayout {
+        padding-left: 4px;
+        padding-right: 14px;
+        spacing: 10px;
+        vertical-stretch: 0;
+        Label { height: 18px; text: App.import-note; color: Theme.muted; }
+        if App.import-pending: ProgressLine { vertical-stretch: 0; progress: App.import-progress; }
+        if App.import-started: HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Filter { text: "All " + App.import-total; filter: ImportFilter.all; }
+            if App.import-check > 0 || App.import-filter == ImportFilter.check: Filter { text: "Check these " + App.import-check; filter: ImportFilter.check; }
+            if App.import-missing > 0 || App.import-filter == ImportFilter.missing: Filter { text: "Not found " + App.import-missing; filter: ImportFilter.missing; }
+            if App.import-filter == ImportFilter.missing && App.import-missing > 0: PillButton {
+                text: "Look again";
+                icon: @image-url("icons/rotate-cw.svg");
+                clicked => { App.retry-missing(); }
+            }
+        }
+    }
+
+    if App.import-rows.length == 0: Label {
+        vertical-alignment: top;
+        vertical-stretch: 1;
+        color: Theme.muted;
+        text: App.import-filter == ImportFilter.check ? "  Nothing to check." : "  Nothing missing.";
+    }
+    if App.import-rows.length > 0: Rectangle {
+        vertical-stretch: 1;
+        ListView {
+            width: 100%;
+            height: 100%;
+            for song in App.import-rows: Rectangle {
+                height: song.row < 0 ? 120px : 58px;
+                if song.row >= 0: OnlineRow { width: parent.width; song: song; }
+            }
+        }
+    }
+}

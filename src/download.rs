@@ -18,7 +18,12 @@ use crate::ytdlp::{self, Hit};
 use crate::{covers, online, remux, scanner, tools, volume};
 
 /// Songs downloaded at once. More would get the sites annoyed.
-const AT_ONCE: usize = 2;
+const AT_ONCE: usize = 4;
+/// The same after a site complained about too many requests, and how long to wait then.
+const CAREFUL: usize = 2;
+const COOL_DOWN: Duration = Duration::from_secs(45);
+/// How far a download's length in seconds may be off from what was promised.
+const SAME_LENGTH: f64 = 3.0;
 /// How often progress is reported, at most.
 const REPORT_EVERY: Duration = Duration::from_millis(200);
 
@@ -36,9 +41,21 @@ pub struct Job {
     pub picture: Option<String>,
     /// The playlist it goes into, and where.
     pub playlist: Option<(i64, i64)>,
+    /// Set when the song is known for certain, so its names don't come from the upload.
+    #[serde(default)]
+    pub known: Option<Known>,
     /// Why it failed, for the next time the app starts.
     #[serde(default)]
     pub failed: Option<String>,
+}
+
+/// What a song really is, for when an upload's own word isn't needed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Known {
+    pub album: Option<String>,
+    pub cover: Option<String>,
+    /// In seconds. A download of another length is refused.
+    pub length: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +82,8 @@ struct Queue {
     /// Set to stop a running download.
     running: HashMap<u64, Arc<AtomicBool>>,
     quit: bool,
+    /// Fewer at once from now on.
+    careful: bool,
 }
 
 pub struct Downloads {
@@ -81,10 +100,10 @@ impl Downloads {
         // Left over from a crash.
         let _ = std::fs::remove_dir_all(&workshop);
         let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
-        for _ in 0..AT_ONCE {
+        for number in 0..AT_ONCE {
             let (queue, report) = (queue.clone(), report.clone());
             let (workshop, database) = (workshop.clone(), data.join("library.db"));
-            std::thread::spawn(move || work(&queue, &workshop, &database, report));
+            std::thread::spawn(move || work(number, &queue, &workshop, &database, report));
         }
         Self {
             queue,
@@ -98,7 +117,7 @@ impl Downloads {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut queue = self.queue.0.lock().unwrap();
         queue.waiting.push_back(Job { id, ..job });
-        self.queue.1.notify_one();
+        self.queue.1.notify_all();
         id
     }
 
@@ -131,6 +150,7 @@ impl Drop for Downloads {
 }
 
 fn work(
+    number: usize,
     queue: &(Mutex<Queue>, Condvar),
     workshop: &Path,
     database: &Path,
@@ -141,7 +161,8 @@ fn work(
             let mut queue = queue
                 .1
                 .wait_while(queue.0.lock().unwrap(), |queue| {
-                    !queue.quit && queue.waiting.is_empty()
+                    let resting = queue.careful && number >= CAREFUL;
+                    !queue.quit && (resting || queue.waiting.is_empty())
                 })
                 .unwrap();
             if queue.quit {
@@ -161,7 +182,20 @@ fn work(
         };
         tell(Step::Running(0.0));
         let folder = workshop.join(job.id.to_string());
-        let result = fetch(&job, &folder, database, &stop, &tell);
+        let mut result = fetch(&job, &folder, database, &stop, &tell);
+        let refused = |result: &Result<i64>| {
+            let error = result.as_ref().err();
+            error.is_some_and(|error| error.to_string().contains(ytdlp::TOO_MANY))
+        };
+        if refused(&result) {
+            queue.0.lock().unwrap().careful = true;
+            tell(Step::Waiting);
+            let until = Instant::now() + COOL_DOWN;
+            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            result = fetch(&job, &folder, database, &stop, &tell);
+        }
         let _ = std::fs::remove_dir_all(&folder);
         queue.0.lock().unwrap().running.remove(&job.id);
         tell(match result {
@@ -196,7 +230,11 @@ fn fetch(
     let (file, hit) = match download() {
         Ok(done) => done,
         Err(error) => {
-            ensure!(!stop.load(Ordering::Relaxed), "stopped");
+            let message = error.to_string();
+            let hopeless = [ytdlp::TOO_MANY, ytdlp::PREVIEW];
+            if stop.load(Ordering::Relaxed) || hopeless.iter().any(|m| message.contains(m)) {
+                return Err(error);
+            }
             // The site may have changed since yt-dlp was last updated.
             if !tools::update_ytdlp(Duration::from_secs(60 * 60)).unwrap_or(false) {
                 return Err(error);
@@ -208,13 +246,27 @@ fn fetch(
 
     let file = remux::tidy(&file)?;
     ensure!(scanner::is_audio(&file), "unsupported kind of file");
-    let (title, artist) = hit.names();
-    let cover = hit.picture().and_then(|url| {
+    let (title, artist) = match &job.known {
+        Some(_) => (job.title.clone(), job.artist.clone()),
+        None => hit.names(),
+    };
+    let known = job.known.as_ref();
+    if let Some(promised) = known.and_then(|known| known.length) {
+        let (meta, _) = crate::tags::read(&file)?;
+        let length = meta.duration_ms.context("damaged audio file")? as f64 / 1000.0;
+        ensure!(
+            (length - promised).abs() <= SAME_LENGTH,
+            "it turned out to be another version"
+        );
+    }
+    let album = known.map_or(hit.album.as_deref(), |known| known.album.as_deref());
+    let official = known.and_then(|known| known.cover.as_deref());
+    let cover = official.or(hit.picture()).and_then(|url| {
         let picture = online::Client::default().download(url).ok()?;
         covers::for_song(picture)
     });
     // A song without tags is still better than none.
-    let _ = write_tags(&file, &title, &artist, hit.album.as_deref(), cover);
+    let _ = write_tags(&file, &title, &artist, album, cover);
     ensure!(!stop.load(Ordering::Relaxed), "stopped");
 
     let saved = put_away(&file, &music, &format!("{artist} - {title}"))?;
@@ -329,6 +381,7 @@ pub fn job(hit: &Hit, playlist: Option<(i64, i64)>) -> Option<Job> {
         artist,
         picture: hit.small_picture().map(Into::into),
         playlist,
+        known: None,
         failed: None,
     })
 }

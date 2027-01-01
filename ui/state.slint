@@ -1,4 +1,5 @@
-export enum Page { home, tracks, search, settings }
+export enum Page { home, tracks, search, import, settings }
+export enum ImportFilter { all, check, missing }
 export enum RepeatMode { off, all, one }
 export enum Side { playlists, artists, albums }
 export enum Background { song, theme, picture }
@@ -16,7 +17,7 @@ export struct Song {
     selected: bool,
 }
 
-export enum Mark { free, owned, preview, waiting, running, failed }
+export enum Mark { free, owned, preview, waiting, running, failed, option, info }
 
 /// A song on SoundCloud or YouTube, or its download. `row` is -1 for the empty space at the end.
 export struct OnlineSong {
@@ -170,6 +171,30 @@ export global App {
     callback cancel-downloads();
     callback retry-failed();
     callback clear-finished();
+
+    // Import from Spotify
+    in-out property <bool> has-import;
+    in-out property <bool> import-started;
+    /// Still searching or downloading.
+    in-out property <bool> import-pending;
+    /// The same, until its end was announced.
+    in-out property <bool> import-busy;
+    in-out property <string> import-name;
+    in-out property <string> import-note;
+    in-out property <float> import-progress;
+    in-out property <int> import-total;
+    in-out property <int> import-wanted;
+    in-out property <int> import-check;
+    in-out property <int> import-missing;
+    in-out property <ImportFilter> import-filter;
+    in-out property <[OnlineSong]> import-rows;
+    callback open-import();
+    callback begin-import();
+    callback close-import();
+    callback filter-import();
+    callback pick-option(row: int);
+    callback hear-option(row: int);
+    callback retry-missing();
 
     // Right-click menu
     in-out property <bool> menu-open;
