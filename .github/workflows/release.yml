@@ -1,0 +1,75 @@
+# Builds the setup file when a version tag such as v0.6.0 is pushed, and puts it on a draft release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the version
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $version"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked --bin rustify
+
+      - name: Collect the files
+        run: |
+          $files = New-Item -ItemType Directory target\setup
+          Copy-Item target\release\rustify.exe $files
+          python installer\licenses.py "$files\LICENSES.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The C++ runtime, which not every PC has.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          foreach ($name in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
+            $found = & $vswhere -latest -products * -find "VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\$name"
+            if (-not $found) { throw "$name not found" }
+            Copy-Item @($found)[-1] $files
+          }
+          Get-ChildItem $files
+
+      - name: Make the setup file
+        run: |
+          $places = "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe"
+          if (-not (Get-Item $places)) { choco install innosetup --yes --no-progress }
+          $iscc = @(Get-Item $places)[0].FullName
+          & $iscc "/DVersion=$env:VERSION" installer\rustify.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Try it out
+        run: |
+          $setup = Start-Process .\installer\Output\Rustify-Setup.exe "/VERYSILENT /NORESTART" -Wait -PassThru
+          if ($setup.ExitCode) { throw "Setup failed with code $($setup.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\Rustify\rustify.exe"
+          if (-not (Test-Path $app)) { throw "The app was not installed" }
+          if ((Get-Item $app).VersionInfo.FileDescription -ne "Rustify") { throw "The app has no name or icon" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Rustify.lnk")) {
+            throw "The Start menu shortcut is missing"
+          }
+
+      - name: Put it on a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME installer\Output\Rustify-Setup.exe `
+            --draft --verify-tag --title "Rustify $env:VERSION" --notes-file installer\notes.md

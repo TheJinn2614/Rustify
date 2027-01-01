@@ -4,7 +4,7 @@ A lightweight, glassy music player for Windows, written in Rust. It plays the mu
 drives, in one small process.
 
 > **Work in progress.** Everything below works, but it is new, so expect bugs and changes. Lyrics, an
-> equalizer, crossfade and a proper setup file are planned.
+> equalizer and crossfade are planned.
 
 ## RAM use
 
@@ -29,18 +29,14 @@ back to Windows, and takes it again when you open it.
 
 ## Install
 
-There is no setup file yet, so you build it yourself. You need Windows 10 or 11,
-[Rust](https://rustup.rs) 1.95 or newer, and the Visual Studio C++ build tools
-("Desktop development with C++").
+Download [Rustify-Setup.exe](https://github.com/TheJinn2614/rustify/releases/latest/download/Rustify-Setup.exe)
+and run it. It works on 64-bit Windows 10 and 11 and needs no admin rights.
 
-```powershell
-git clone https://github.com/TheJinn2614/rustify.git
-cd rustify
-cargo run --release -- --install
-```
+Windows may say it protected your PC, because the setup file isn't signed (a certificate costs money every
+year). Choose *More info*, then *Run anyway*. If you would rather not, [build it yourself](#building-it-yourself).
 
-The first build takes a few minutes. It copies the app to `%LOCALAPPDATA%\Programs\Rustify` and adds it
-to the Start menu. To update, run `git pull` and the last command again.
+When it opens, add the folder your music is in. To update, run the newest setup file. To remove it,
+use *Installed apps* in Windows' settings. It asks whether to keep your playlists.
 
 ## Using it
 
@@ -94,9 +90,15 @@ makes one to start from, and edits to the active theme show up as soon as the fi
 - The current and next song are held in RAM, still compressed, so a sleeping drive causes no gaps.
 - Settings, themes, covers and the library live in `%LOCALAPPDATA%\Rustify`.
 
-## For developers
+## Building it yourself
+
+You need [Rust](https://rustup.rs) 1.95 or newer and the Visual Studio C++ build tools ("Desktop
+development with C++").
 
 ```powershell
+git clone https://github.com/TheJinn2614/rustify.git
+cd rustify
+cargo run --release -- --install            # build it and add it to the Start menu
 cargo run --release                         # open it without installing
 cargo run --release --no-default-features   # without the glass renderer, for a faster build
 cargo test
@@ -117,6 +119,10 @@ cargo run --release --bin rustify-cli -- play daft punk
 | `src/tools.rs` | Fetches yt-dlp and Deno |
 | `src/import.rs` | Playlists from Spotify |
 | `src/theme.rs`, `src/settings.rs` | Themes and settings |
+| `installer/`, `.github/workflows/` | The setup file, which GitHub builds |
+
+To release a version, set it in `Cargo.toml`, run `cargo check`, describe it in `installer/notes.md`, commit,
+and push a tag such as `v0.6.0`. GitHub then puts the setup file on a draft release.
 
 ## License and credits
 
