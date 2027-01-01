@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Card } from "state.slint";
-import { Glass, Label, Icon, IconButton, Cover, PillButton } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, Cover, PillButton, MenuTouch } from "widgets.slint";
 
 /// The current cover inside a ring of bars that follow the music.
 component Orb inherits Rectangle {
@@ -134,8 +134,8 @@ component QuickTile inherits Rectangle {
     border-color: Theme.text.with-alpha(0.08);
     animate background { duration: Theme.quick; }
 
-    touch := TouchArea {
-        mouse-cursor: pointer;
+    touch := MenuTouch {
+        key: root.card.key;
         clicked => { App.open(root.card.key); }
     }
     HorizontalLayout {
@@ -172,8 +172,8 @@ component BigCard inherits Rectangle {
     border-color: Theme.text.with-alpha(0.08);
     animate background { duration: Theme.quick; }
 
-    touch := TouchArea {
-        mouse-cursor: pointer;
+    touch := MenuTouch {
+        key: root.card.key;
         clicked => {
             if root.plays { App.play-card(root.card.key); } else { App.open(root.card.key); }
         }

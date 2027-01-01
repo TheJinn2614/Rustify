@@ -1,4 +1,16 @@
 import { Theme } from "theme.slint";
+import { App } from "state.slint";
+
+/// Opens the right-click menu of a card.
+export component MenuTouch inherits TouchArea {
+    in property <string> key;
+    mouse-cursor: pointer;
+    pointer-event(event) => {
+        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+            App.open-menu(root.key, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+}
 
 /// A see-through panel with a lit top edge.
 export component Glass inherits Rectangle {

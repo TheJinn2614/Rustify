@@ -29,6 +29,18 @@ export struct PlaylistName {
     name: string,
 }
 
+/// One line of the right-click menu.
+export struct MenuEntry {
+    id: string,
+    text: string,
+    icon: image,
+    /// The key that picks it while the menu is open.
+    key: string,
+    /// Draws a line above it.
+    divided: bool,
+    opens-playlists: bool,
+}
+
 export struct ThemeCard {
     id: string,
     name: string,
@@ -87,17 +99,22 @@ export global App {
     callback play-list(shuffled: bool);
     callback play-index(index: int);
     callback play-card(key: string);
-    callback play-next(id: int);
     callback toggle-like(id: int);
-    callback open-artist(id: int);
-    callback open-album(id: int);
-    callback choose-cover(id: int);
-    /// With a song to put in it, or -1.
-    callback new-playlist(song: int);
+    callback new-playlist();
     callback rename-playlist(key: string);
     callback delete-playlist(key: string);
-    callback add-to-playlist(playlist: int, song: int);
-    callback remove-from-list(song: int);
+
+    // Right-click menu
+    in-out property <bool> menu-open;
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
+    in-out property <[MenuEntry]> menu;
+    /// `target` is a card key, or "row:" and the row of a song in the open list.
+    callback open-menu(target: string, x: length, y: length);
+    callback pick-menu(id: string);
+    /// Returns whether the key belongs to an entry.
+    callback press-menu(key: string) -> bool;
+    callback close-menu();
 
     // Dialog
     in-out property <bool> dialog-open;
@@ -163,6 +180,7 @@ export global App {
     in-out property <string> library-summary;
     in-out property <bool> close-to-tray;
     in-out property <bool> find-covers;
+    in-out property <bool> has-ytdlp;
     in-out property <string> memory;
     in-out property <string> toast;
     callback add-folder();
@@ -176,6 +194,16 @@ export global Icons {
     out property <image> liked: @image-url("icons/heart-fill.svg");
     out property <image> recent: @image-url("icons/history.svg");
     out property <image> artist: @image-url("icons/user-round.svg");
+    out property <image> play: @image-url("icons/play-fill.svg");
+    out property <image> shuffle: @image-url("icons/shuffle.svg");
+    out property <image> next: @image-url("icons/list-start.svg");
+    out property <image> queue: @image-url("icons/list-plus.svg");
+    out property <image> heart: @image-url("icons/heart.svg");
+    out property <image> add: @image-url("icons/plus.svg");
+    out property <image> remove: @image-url("icons/circle-minus.svg");
+    out property <image> picture: @image-url("icons/image.svg");
+    out property <image> rename: @image-url("icons/pencil.svg");
+    out property <image> delete: @image-url("icons/trash-2.svg");
     out property <image> playlist: @image-url("icons/list-music.svg");
     out property <image> album: @image-url("icons/disc-3.svg");
 }

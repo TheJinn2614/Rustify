@@ -17,7 +17,7 @@ use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 use crate::db::Track;
 use crate::theme::{Look, Rgb, Theme};
-use crate::{backdrop, online, tags, volume};
+use crate::{backdrop, online, tags, volume, ytdlp};
 
 /// Side of the covers kept on disk.
 const LARGE: u32 = 360;
@@ -25,6 +25,8 @@ const SMALL: u32 = 84;
 
 /// How long to wait before looking online again for a song nobody knew.
 const LOOK_AGAIN: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// Written into the mark of a miss when SoundCloud and YouTube were searched as well.
+const EVERYWHERE: &str = "everywhere";
 const RETRY_CONNECTION: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,6 +91,8 @@ pub struct BackdropJob {
 struct Jobs {
     /// Newest first, since that is what is on screen.
     covers: Vec<(Subject, Size)>,
+    /// Songs to check for a missing cover when there is nothing better to do.
+    idle: Vec<Track>,
     /// Only the latest one matters while a slider is being dragged.
     backdrop: Option<BackdropJob>,
     quit: bool,
@@ -138,6 +142,11 @@ impl Covers {
         self.add(|jobs| jobs.covers.push((subject, size)));
     }
 
+    /// Looks for the covers of all of these in the background, not just of the ones on screen.
+    pub fn find_missing(&self, tracks: Vec<Track>) {
+        self.add(|jobs| jobs.idle = tracks);
+    }
+
     pub fn allow_online(&self, allowed: bool) {
         self.online.store(allowed, Ordering::Relaxed);
     }
@@ -185,21 +194,28 @@ impl Worker {
     fn run(mut self, done: impl Fn(Done)) {
         let _ = std::fs::create_dir_all(&self.folder);
         loop {
-            let (backdrop, cover) = {
+            let (backdrop, cover, idle) = {
                 let (lock, wake) = &*self.jobs;
                 let mut jobs = wake
                     .wait_while(lock.lock().unwrap(), |jobs| {
-                        !jobs.quit && jobs.backdrop.is_none() && jobs.covers.is_empty()
+                        !jobs.quit
+                            && jobs.backdrop.is_none()
+                            && jobs.covers.is_empty()
+                            && jobs.idle.is_empty()
                     })
                     .unwrap();
                 if jobs.quit {
                     return;
                 }
-                match jobs.backdrop.take() {
-                    Some(backdrop) => (Some(backdrop), None),
-                    None => (None, jobs.covers.pop()),
-                }
+                let backdrop = jobs.backdrop.take();
+                let cover = backdrop.is_none().then(|| jobs.covers.pop()).flatten();
+                let busy = backdrop.is_some() || cover.is_some();
+                let idle = (!busy).then(|| jobs.idle.pop()).flatten();
+                (backdrop, cover, idle)
             };
+            if let Some(track) = idle {
+                self.cover(&track);
+            }
             if let Some(job) = backdrop {
                 done(Done::Backdrop(self.paint(job)));
             }
@@ -290,8 +306,15 @@ impl Worker {
     }
 
     fn looked_recently(&self, name: &str) -> bool {
-        let looked =
-            std::fs::metadata(self.folder.join(miss_name(name))).and_then(|m| m.modified());
+        let mark = self.folder.join(miss_name(name));
+        let Ok(extent) = std::fs::read_to_string(&mark) else {
+            return false;
+        };
+        // Installing yt-dlp later makes another look worthwhile.
+        if extent != EVERYWHERE && ytdlp::program().is_some() {
+            return false;
+        }
+        let looked = std::fs::metadata(&mark).and_then(|mark| mark.modified());
         looked.is_ok_and(|at| {
             SystemTime::now()
                 .duration_since(at)
@@ -343,7 +366,8 @@ impl Finder {
                 Ok(found) if !found.is_empty() => done(Done::Found(found)),
                 Ok(_) => {}
                 Err(_) => {
-                    queue.push(track);
+                    // To the back, in case it is only this one that fails.
+                    queue.insert(0, track);
                     std::thread::sleep(RETRY_CONNECTION);
                 }
             }
@@ -361,7 +385,10 @@ impl Finder {
             return Ok(Vec::new());
         }
 
-        let found = client.look_up(&track.title, artist)?;
+        let length = track
+            .duration_ms
+            .map(|ms| Duration::from_millis(ms.max(0) as u64));
+        let found = client.look_up(&track.title, artist, length)?;
         let picture = |bytes: Option<Vec<u8>>| {
             decode(ImageReader::new(std::io::Cursor::new(bytes?))).map(square)
         };
@@ -371,7 +398,14 @@ impl Finder {
                 save(&self.folder.join(&name), Some(&cover))?;
                 keys.push(Key::Song(track.id));
             }
-            None => std::fs::write(self.folder.join(miss_name(&name)), "")?,
+            None => {
+                let extent = if found.searched_uploads {
+                    EVERYWHERE
+                } else {
+                    ""
+                };
+                std::fs::write(self.folder.join(miss_name(&name)), extent)?;
+            }
         }
         if let Some(face) = picture(found.artist_picture) {
             let artist = online::lead(artist);

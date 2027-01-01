@@ -9,6 +9,8 @@ A lightweight local music player for Windows, written in Rust.
 Needs [Rust](https://rustup.rs) 1.95 or newer and the Visual Studio C++ build tools
 ("Desktop development with C++").
 
+Optional: `winget install yt-dlp.yt-dlp` lets it find covers on SoundCloud and YouTube.
+
 ## Usage
 
 ```powershell
@@ -31,6 +33,9 @@ cargo run --release --bin rustify-cli -- scan "D:\Music"
 cargo run --release --bin rustify-cli -- play daft punk
 ```
 
+Right-click a song, playlist, artist or album for its menu. Each entry shows the key that picks it,
+such as `Q` for *Add to queue*.
+
 ## Themes
 
 A theme is a small `.toml` file in `%LOCALAPPDATA%\Rustify\themes`. *Save current look* in the settings
@@ -44,7 +49,7 @@ makes one to start from. Edits to the active theme show up as soon as the file i
 | `ui/` | The interface, in Slint |
 | `src/app.rs`, `src/app/` | Connects the interface to everything else |
 | `src/player.rs` | Playback engine, on its own thread |
-| `src/covers.rs`, `src/online.rs` | Covers, from the files or from Deezer and Apple |
+| `src/covers.rs`, `src/online.rs`, `src/ytdlp.rs` | Covers, from the files or from the internet |
 | `src/backdrop.rs` | The blurred background |
 | `src/media.rs` | Media keys and the song in Windows' media controls |
 | `src/install.rs` | Start menu shortcut |

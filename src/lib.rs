@@ -19,6 +19,7 @@ pub mod terminal;
 pub mod theme;
 pub mod volume;
 pub mod window;
+pub mod ytdlp;
 
 use std::path::PathBuf;
 

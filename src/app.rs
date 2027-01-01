@@ -20,7 +20,7 @@ use crate::media::{MediaControls, Request};
 use crate::player::{Command, Player, Repeat, State};
 use crate::settings::{Background, Settings, Side};
 use crate::theme::{self, Look, Rgb, Theme};
-use crate::{clock, data_dir, memory, scanner, volume, window};
+use crate::{clock, data_dir, memory, scanner, volume, window, ytdlp};
 use catalogue::{artist_name, summary, Catalogue};
 use models::{CardItem, CardModel, CoverStore, SongModel};
 use visualizer::Visualizer;
@@ -98,10 +98,20 @@ fn choose_renderer() -> Result<bool> {
 
 /// A question about a playlist that the interface is asking right now.
 enum Dialog {
-    /// Creates a playlist, and puts this song in it.
-    New(Option<i64>),
+    /// Creates a playlist with these songs in it.
+    New(Vec<i64>),
     Rename(i64),
     Delete(i64),
+}
+
+/// The open right-click menu.
+struct Menu {
+    target: String,
+    /// Set for a song in the open list, which then plays from there.
+    row: Option<usize>,
+    /// What it is about, as track IDs.
+    songs: Vec<i64>,
+    entries: Vec<ui::MenuEntry>,
 }
 
 struct App {
@@ -134,6 +144,7 @@ struct App {
     list_card: Option<CardItem>,
     /// What the open dialog will do.
     dialog: Option<Dialog>,
+    menu: Option<Menu>,
 
     history: Vec<String>,
     history_at: usize,
@@ -192,6 +203,7 @@ impl App {
             album_cards: cards(Size::Large),
             list_card: None,
             dialog: None,
+            menu: None,
             media: None,
             history: vec!["home".into()],
             history_at: 0,
@@ -292,9 +304,7 @@ impl App {
                 app.save_soon();
             };
 
-            on_new_playlist(song) => |app, song: i32| {
-                app.ask_dialog(Dialog::New((song >= 0).then_some(song as i64)));
-            };
+            on_new_playlist() => |app| app.ask_dialog(Dialog::New(Vec::new()));
             on_rename_playlist(key) => |app, key: slint::SharedString| {
                 if let Some(id) = playlist_id(&key) {
                     app.ask_dialog(Dialog::Rename(id));
@@ -305,17 +315,7 @@ impl App {
                     app.ask_dialog(Dialog::Delete(id));
                 }
             };
-            on_add_to_playlist(playlist, song) => |app, playlist: i32, song: i32| {
-                app.add_to_playlist(playlist as i64, song as i64);
-            };
-            on_remove_from_list(song) => |app, song: i32| {
-                if let Some(id) = playlist_id(app.section()) {
-                    let result = app.library.remove_from_playlist(id, song as i64);
-                    app.playlists_changed(result);
-                }
-            };
             on_dialog_done(accepted) => |app, accepted: bool| app.dialog_done(accepted);
-            on_choose_cover(song) => |app, song: i32| app.choose_cover(song as i64);
 
             on_play_list(shuffled) => |app, shuffled: bool| {
                 let tracks = app.songs.indexes();
@@ -326,18 +326,12 @@ impl App {
                 app.play(tracks, Some(row as usize), app.settings.shuffled, false);
             };
             on_play_card(key) => |app, key: slint::SharedString| app.play_card(&key);
-            on_play_next(id) => |app, id: i32| app.play_next(id as i64);
             on_toggle_like(id) => |app, id: i32| app.toggle_like(id as i64);
-            on_open_artist(id) => |app, id: i32| {
-                if let Some(key) = app.catalogue.artist_key(id as i64) {
-                    app.open(&key);
-                }
+            on_open_menu(target, x, y) => |app, target: slint::SharedString, x: f32, y: f32| {
+                app.open_menu(&target, x, y);
             };
-            on_open_album(id) => |app, id: i32| {
-                if let Some(key) = app.catalogue.album_key_of(id as i64) {
-                    app.open(&key);
-                }
-            };
+            on_pick_menu(id) => |app, id: slint::SharedString| app.pick_menu(&id);
+            on_close_menu() => |app| app.close_menu();
 
             on_toggle_play() => |app| {
                 if app.current.is_some() {
@@ -438,6 +432,7 @@ impl App {
                     app.settings.find_covers = find_covers;
                     app.covers.worker().allow_online(find_covers);
                     app.reload_covers();
+                    app.find_missing_covers();
                 }
                 app.settings.sidebar_open = open;
                 app.settings.sidebar_width = width;
@@ -447,6 +442,13 @@ impl App {
                 app.save_soon();
             };
         }
+
+        // Separate, because this one answers.
+        state.on_press_menu(|key| {
+            let mut opens_playlists = false;
+            with_app(|app| opens_playlists = app.press_menu(&key));
+            opens_playlists
+        });
 
         self.ui.window().on_close_requested(|| {
             let mut stay = false;
@@ -488,7 +490,10 @@ impl App {
         };
         match page {
             ui::Page::Tracks | ui::Page::Search => self.show_list(section),
-            ui::Page::Settings => self.show_folders(),
+            ui::Page::Settings => {
+                self.show_folders();
+                self.state().set_has_ytdlp(ytdlp::program().is_some());
+            }
             ui::Page::Home => {}
         }
         let state = self.state();
@@ -716,12 +721,12 @@ impl App {
         let text = self.state().get_dialog_text();
         let name = text.trim();
         let result = match dialog {
-            Dialog::New(song) => {
+            Dialog::New(songs) => {
                 let name = if name.is_empty() { "My playlist" } else { name };
                 self.library.create_playlist(name).and_then(|id| {
-                    song.map_or(Ok(()), |song| {
-                        self.library.add_to_playlist(id, song).map(|_| ())
-                    })
+                    songs
+                        .iter()
+                        .try_for_each(|&song| self.library.add_to_playlist(id, song).map(|_| ()))
                 })
             }
             Dialog::Rename(_) if name.is_empty() => return,
@@ -752,13 +757,20 @@ impl App {
         self.show(&section);
     }
 
-    fn add_to_playlist(&mut self, playlist: i64, song: i64) {
-        let result = self.library.add_to_playlist(playlist, song);
-        if let (Ok(added), Some(playlist)) = (&result, self.catalogue.playlist(playlist)) {
-            let what = if *added { "Added to" } else { "Already in" };
-            self.toast(&format!("{what} {}", playlist.name));
+    fn add_to_playlist(&mut self, playlist: i64, songs: &[i64]) {
+        let mut added = 0;
+        let result = songs.iter().try_for_each(|&song| {
+            added += usize::from(self.library.add_to_playlist(playlist, song)?);
+            Ok(())
+        });
+        if let Some(playlist) = self.catalogue.playlist(playlist).filter(|_| result.is_ok()) {
+            self.toast(&match added {
+                0 => format!("Already in {}", playlist.name),
+                1 => format!("Added to {}", playlist.name),
+                added => format!("{} added to {}", crate::count(added), playlist.name),
+            });
         }
-        self.playlists_changed(result.map(|_| ()));
+        self.playlists_changed(result);
     }
 
     fn playlists_changed(&mut self, result: Result<()>) {
@@ -767,6 +779,179 @@ impl App {
             self.toast(&format!("Could not change the playlist: {error:#}"));
         }
         self.show_library();
+    }
+
+    // ---- Right-click menu ----
+
+    fn open_menu(&mut self, target: &str, x: f32, y: f32) {
+        let tracks = self.catalogue.tracks();
+        let row: Option<usize> = target.strip_prefix("row:").and_then(|row| row.parse().ok());
+        let song = match row {
+            Some(row) => self.songs.indexes().get(row).map(|&index| tracks[index].id),
+            None => target.strip_prefix("track:").and_then(|id| id.parse().ok()),
+        };
+        let song = song.and_then(|id| self.catalogue.get(id));
+
+        let icons = self.ui.global::<ui::Icons>();
+        let entry = |id: &str, text: &str, key: &str, icon: Image| ui::MenuEntry {
+            id: id.into(),
+            text: text.into(),
+            key: key.into(),
+            icon,
+            divided: false,
+            opens_playlists: false,
+        };
+        let divided = |entry| ui::MenuEntry {
+            divided: true,
+            ..entry
+        };
+        let add = ui::MenuEntry {
+            opens_playlists: true,
+            ..entry("add", "Add to playlist", "A", icons.get_add())
+        };
+        let queue = entry("queue", "Add to queue", "Q", icons.get_queue());
+        let next = entry("next", "Play next", "N", icons.get_next());
+
+        let mut entries = vec![entry("play", "Play", "P", icons.get_play())];
+        let songs = if let Some(song) = song {
+            entries.extend([queue, next, divided(add)]);
+            entries.push(if song.liked_at.is_some() {
+                entry("like", "Remove from Liked Songs", "L", icons.get_liked())
+            } else {
+                entry("like", "Add to Liked Songs", "L", icons.get_heart())
+            });
+            if row.is_some() && playlist_id(self.section()).is_some() {
+                entries.push(entry(
+                    "remove",
+                    "Remove from playlist",
+                    "X",
+                    icons.get_remove(),
+                ));
+            }
+            entries.push(divided(entry(
+                "artist",
+                "Go to artist",
+                "R",
+                icons.get_artist(),
+            )));
+            if song.album.is_some() {
+                entries.push(entry("album", "Go to album", "B", icons.get_album()));
+            }
+            entries.push(divided(entry(
+                "cover",
+                "Choose cover",
+                "C",
+                icons.get_picture(),
+            )));
+            vec![song.id]
+        } else {
+            let songs = self
+                .catalogue
+                .tracks_for(target)
+                .iter()
+                .map(|&i| tracks[i].id)
+                .collect();
+            entries.push(entry("shuffle", "Shuffle", "S", icons.get_shuffle()));
+            entries.extend([queue, next, divided(add)]);
+            if playlist_id(target).is_some() {
+                entries.push(divided(entry("rename", "Rename", "R", icons.get_rename())));
+                entries.push(entry("delete", "Delete", "D", icons.get_delete()));
+            }
+            songs
+        };
+
+        let state = self.state();
+        state.set_menu(ModelRc::new(VecModel::from(entries.clone())));
+        state.set_menu_x(x);
+        state.set_menu_y(y);
+        state.set_menu_open(true);
+        self.menu = Some(Menu {
+            target: target.into(),
+            row,
+            songs,
+            entries,
+        });
+    }
+
+    fn close_menu(&mut self) {
+        self.state().set_menu_open(false);
+        self.menu = None;
+    }
+
+    /// Picks the entry with this key. Returns whether it was the one that opens the playlists.
+    fn press_menu(&mut self, key: &str) -> bool {
+        let entries = self.menu.iter().flat_map(|menu| &menu.entries);
+        let pressed = entries
+            .filter(|entry| entry.key.to_lowercase() == key.to_lowercase())
+            .map(|entry| (entry.id.clone(), entry.opens_playlists))
+            .next();
+        match pressed {
+            Some((_, true)) => true,
+            Some((id, false)) => {
+                self.pick_menu(&id);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn pick_menu(&mut self, id: &str) {
+        let Some(menu) = self.menu.take() else {
+            return;
+        };
+        self.state().set_menu_open(false);
+        let song = menu.songs.first().copied().unwrap_or_default();
+        if let Some(playlist) = playlist_id(id) {
+            self.add_to_playlist(playlist, &menu.songs);
+            return;
+        }
+        match id {
+            "play" => match menu.row {
+                Some(row) => self.play(
+                    self.songs.indexes(),
+                    Some(row),
+                    self.settings.shuffled,
+                    false,
+                ),
+                None if menu.target == "songs" => {
+                    self.play(self.catalogue.tracks_for("songs"), Some(0), false, false);
+                }
+                None => self.play_card(&menu.target),
+            },
+            "shuffle" => self.play(self.catalogue.tracks_for(&menu.target), None, true, false),
+            "queue" => self.enqueue(&menu.songs, false),
+            "next" => self.enqueue(&menu.songs, true),
+            "like" => self.toggle_like(song),
+            "new-playlist" => self.ask_dialog(Dialog::New(menu.songs)),
+            "remove" => {
+                if let Some(playlist) = playlist_id(self.section()) {
+                    let result = self.library.remove_from_playlist(playlist, song);
+                    self.playlists_changed(result);
+                }
+            }
+            "artist" => {
+                if let Some(key) = self.catalogue.artist_key(song) {
+                    self.open(&key);
+                }
+            }
+            "album" => {
+                if let Some(key) = self.catalogue.album_key_of(song) {
+                    self.open(&key);
+                }
+            }
+            "cover" => self.choose_cover(song),
+            "rename" => {
+                if let Some(playlist) = playlist_id(&menu.target) {
+                    self.ask_dialog(Dialog::Rename(playlist));
+                }
+            }
+            "delete" => {
+                if let Some(playlist) = playlist_id(&menu.target) {
+                    self.ask_dialog(Dialog::Delete(playlist));
+                }
+            }
+            _ => {}
+        }
     }
 
     // ---- Media keys ----
@@ -851,16 +1036,33 @@ impl App {
         }
     }
 
-    fn play_next(&mut self, id: i64) {
-        let Some(track) = self.catalogue.get(id).cloned() else {
+    /// Queues songs by hand, right after the current one or after others queued that way.
+    fn enqueue(&mut self, ids: &[i64], next: bool) {
+        let songs: Vec<Track> = ids
+            .iter()
+            .filter_map(|&id| self.catalogue.get(id).cloned())
+            .collect();
+        let Some(first) = songs.first() else {
             return;
         };
-        if self.current.is_some() {
-            self.toast(&format!("{} plays next", track.title));
-            self.player.send(Command::PlayNext(Box::new(track)));
-        } else if let Some(index) = self.catalogue.index_of(id) {
-            self.play(vec![index], Some(0), false, false);
+        if self.current.is_none() {
+            let indexes = ids.iter().filter_map(|&id| self.catalogue.index_of(id));
+            self.play(indexes.collect(), Some(0), false, false);
+            return;
         }
+        let what = match songs.len() {
+            1 => first.title.clone(),
+            count => crate::count(count),
+        };
+        self.toast(&if next {
+            format!("Playing next: {what}")
+        } else {
+            format!("Added to queue: {what}")
+        });
+        self.player.send(Command::Enqueue {
+            tracks: songs,
+            next,
+        });
     }
 
     fn toggle_like(&mut self, id: i64) {
@@ -1396,8 +1598,17 @@ impl App {
         });
     }
 
+    /// Fills in covers for the whole library, a song at a time.
+    fn find_missing_covers(&self) {
+        if self.settings.find_covers {
+            let tracks = self.catalogue.tracks().iter().rev().cloned().collect();
+            self.covers.worker().find_missing(tracks);
+        }
+    }
+
     fn scanned(&mut self, result: Result<scanner::Report>, quiet: bool) {
         self.state().set_scanning(false);
+        self.find_missing_covers();
         let report = match result {
             Ok(report) => report,
             Err(error) => {

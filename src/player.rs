@@ -38,8 +38,11 @@ pub enum Command {
         shuffled: bool,
         paused: bool,
     },
-    /// Plays a track right after the current one.
-    PlayNext(Box<Track>),
+    /// Plays tracks right after the current one, or after others queued by hand.
+    Enqueue {
+        tracks: Vec<Track>,
+        next: bool,
+    },
     /// Jumps to a track by its index in the queue's track list.
     JumpTo(usize),
     TogglePause,
@@ -306,11 +309,19 @@ impl Engine {
         let (track, position) = self.heard();
         match command {
             Command::Play { .. } | Command::SetVolume(_) | Command::SetRepeat(_) => {}
-            Command::PlayNext(next) => {
+            Command::Enqueue { tracks, next } => {
                 self.queue.set_current(track);
-                let tracks = Arc::make_mut(&mut self.tracks);
-                tracks.push(*next);
-                self.queue.insert_next(tracks.len() - 1);
+                let list = Arc::make_mut(&mut self.tracks);
+                let first = list.len();
+                list.extend(tracks);
+                if next {
+                    // Each goes to the front, so the last one in comes first.
+                    (first..list.len())
+                        .rev()
+                        .for_each(|t| self.queue.insert_next(t));
+                } else {
+                    (first..list.len()).for_each(|t| self.queue.insert_queued(t));
+                }
                 if self.deck.as_ref().is_some_and(|deck| deck.track != track) {
                     self.go_to(track, position);
                 }

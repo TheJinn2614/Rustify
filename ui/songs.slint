@@ -9,6 +9,12 @@ component SongRow inherits Rectangle {
     private property <bool> lit: touch.has-hover || cover-touch.has-hover || like.has-hover;
     private property <bool> wide: root.width > 640px;
 
+    function maybe-open-menu(event: PointerEvent, origin: Point, x: length, y: length) {
+        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+            App.open-menu("row:" + root.song.index, origin.x + x, origin.y + y);
+        }
+    }
+
     height: 58px;
 
     Rectangle {
@@ -19,30 +25,9 @@ component SongRow inherits Rectangle {
         background: root.current ? Theme.accent.with-alpha(0.16) : root.lit ? Theme.fill : transparent;
         animate background { duration: Theme.quick; }
 
-        ContextMenuArea {
-            Menu {
-                MenuItem { title: "Play"; activated => { App.play-index(root.song.index); } }
-                MenuItem { title: "Play next"; activated => { App.play-next(root.song.id); } }
-                MenuItem { title: root.song.liked ? "Remove from Liked Songs" : "Add to Liked Songs"; activated => { App.toggle-like(root.song.id); } }
-                Menu {
-                    title: "Add to playlist";
-                    for playlist in App.playlists: MenuItem {
-                        title: playlist.name;
-                        activated => { App.add-to-playlist(playlist.id, root.song.id); }
-                    }
-                    MenuItem { title: "New playlist..."; activated => { App.new-playlist(root.song.id); } }
-                }
-                if App.list-is-playlist: MenuItem { title: "Remove from this playlist"; activated => { App.remove-from-list(root.song.id); } }
-                MenuSeparator { }
-                MenuItem { title: "Go to artist"; activated => { App.open-artist(root.song.id); } }
-                MenuItem { title: "Go to album"; enabled: root.song.album != ""; activated => { App.open-album(root.song.id); } }
-                MenuSeparator { }
-                MenuItem { title: "Choose cover..."; activated => { App.choose-cover(root.song.id); } }
-            }
-
-            touch := TouchArea {
-                double-clicked => { App.play-index(root.song.index); }
-            }
+        touch := TouchArea {
+            double-clicked => { App.play-index(root.song.index); }
+            pointer-event(event) => { root.maybe-open-menu(event, self.absolute-position, self.mouse-x, self.mouse-y); }
         }
 
         HorizontalLayout {
@@ -73,6 +58,7 @@ component SongRow inherits Rectangle {
                     }
                     cover-touch := TouchArea {
                         mouse-cursor: pointer;
+                        pointer-event(event) => { root.maybe-open-menu(event, self.absolute-position, self.mouse-x, self.mouse-y); }
                         clicked => {
                             if root.current { App.toggle-play(); } else { App.play-index(root.song.index); }
                         }

@@ -1,4 +1,5 @@
-//! Looks up covers online: Deezer first, then Apple's iTunes search. Neither needs an account.
+//! Looks up covers online: Deezer, then SoundCloud and YouTube through yt-dlp, then Apple's
+//! iTunes search. None of them need an account.
 
 use std::time::{Duration, Instant};
 
@@ -6,6 +7,8 @@ use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
+
+use crate::ytdlp::{self, Hit};
 
 const DEEZER: &str = "https://api.deezer.com/search";
 const ITUNES: &str = "https://itunes.apple.com/search";
@@ -22,6 +25,8 @@ pub struct Found {
     /// Of the first artist. Only from a result for this very song, so it can't be someone else
     /// of the same name.
     pub artist_picture: Option<Vec<u8>>,
+    /// SoundCloud and YouTube were searched too, and not just the two catalogues.
+    pub searched_uploads: bool,
 }
 
 pub struct Client {
@@ -97,7 +102,14 @@ impl Client {
 
     /// An error means the lookup itself failed, for example without a connection. A song nobody
     /// knows is an empty result.
-    pub fn look_up(&mut self, title: &str, artist: &str) -> Result<Found> {
+    ///
+    /// `length` is the song's own, to tell it from remixes and other songs of the same name.
+    pub fn look_up(
+        &mut self,
+        title: &str,
+        artist: &str,
+        length: Option<Duration>,
+    ) -> Result<Found> {
         let lead = lead(artist);
         let query = format!("{} {}", without_brackets(title), lead);
 
@@ -118,7 +130,23 @@ impl Client {
                     cover: Some(self.download(&cover)?),
                     // Nice to have, so a failure here doesn't lose the cover.
                     artist_picture: picture.and_then(|url| self.download(&url).ok()),
+                    searched_uploads: false,
                 });
+            }
+        }
+
+        // Where most small artists are.
+        let hits = ytdlp::search(&format!("{lead} {}", without_brackets(title)));
+        let searched_uploads = hits.is_ok();
+        if let Ok(hits) = hits {
+            for picture in matches(title, artist, length, &hits) {
+                if let Ok(cover) = self.download(picture) {
+                    return Ok(Found {
+                        cover: Some(cover),
+                        artist_picture: None,
+                        searched_uploads,
+                    });
+                }
             }
         }
 
@@ -141,6 +169,7 @@ impl Client {
         Ok(Found {
             cover,
             artist_picture: None,
+            searched_uploads,
         })
     }
 
@@ -179,6 +208,53 @@ fn is_same(title: &str, artist: &str, other_title: &str, other_artist: &str) -> 
         && names(artist).any(|a| names(other_artist).any(|b| plain(a) == plain(b)))
 }
 
+/// Pictures of uploads that are this song, best first.
+///
+/// Titles there look like "artist - song (prod. someone)" and the uploader can be anyone, so the
+/// length has to agree too.
+fn matches<'a>(
+    title: &str,
+    artist: &str,
+    length: Option<Duration>,
+    hits: &'a [Hit],
+) -> Vec<&'a str> {
+    let wanted = plain(title);
+    let mut found: Vec<(u8, &str)> = Vec::new();
+    for hit in hits {
+        let Some(picture) = hit.picture() else {
+            continue;
+        };
+        let other = letters(&hit.title);
+        if wanted.is_empty() || !other.contains(&wanted) {
+            continue;
+        }
+        let off = match (length, hit.duration) {
+            (Some(length), Some(other)) => Some((length.as_secs_f64() - other).abs()),
+            _ => None,
+        };
+        let from = [hit.uploader.as_deref(), hit.channel.as_deref()];
+        let from: String = from.into_iter().flatten().map(letters).collect();
+        let credited = names(artist)
+            .map(plain)
+            .any(|name| !name.is_empty() && (other.contains(&name) || from.contains(&name)));
+        // Long titles are as good as unique, so those don't need the artist as well.
+        let distinctive = wanted.chars().count() >= 14;
+        let rank = match off {
+            Some(off) if off <= 1.5 && credited => 0,
+            Some(off) if off <= 4.0 && credited => 1,
+            Some(off) if off <= 2.0 && distinctive => 2,
+            // Uploads are often cut or padded a little.
+            Some(off) if off <= 12.0 && credited && distinctive => 3,
+            None if credited && other.ends_with(&wanted) => 4,
+            _ => continue,
+        };
+        found.push((rank, picture));
+    }
+    // Stable, so SoundCloud stays ahead of YouTube.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, picture)| picture).collect()
+}
+
 /// The first artist in "A, B & C".
 pub fn lead(artist: &str) -> &str {
     names(artist).next().unwrap_or(artist)
@@ -196,18 +272,20 @@ fn names(artist: &str) -> impl Iterator<Item = &str> {
 
 /// Lowercase letters and digits only, without "(Official Video)" and the like.
 fn plain(text: &str) -> String {
-    let keep = |text: &str| -> String {
-        text.to_lowercase()
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect()
-    };
-    let short = keep(&without_brackets(text));
+    let short = letters(&without_brackets(text));
     if short.is_empty() {
-        keep(text)
+        letters(text)
     } else {
         short
     }
+}
+
+/// Lowercase letters and digits only.
+fn letters(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
 fn without_brackets(text: &str) -> String {
@@ -279,7 +357,7 @@ pub(crate) mod tests {
             ("/face", "face".into()),
         ]);
         let mut client = Client::with_servers(&format!("{host}/deezer"), &format!("{host}/itunes"));
-        let found = client.look_up("angel", "wifiskeleton, aeter")?;
+        let found = client.look_up("angel", "wifiskeleton, aeter", None)?;
         assert_eq!(found.cover.as_deref(), Some(&b"cover"[..]));
         assert_eq!(found.artist_picture.as_deref(), Some(&b"face"[..]));
         Ok(())
@@ -295,10 +373,10 @@ pub(crate) mod tests {
             ("/art/600x600bb.jpg", "big".into()),
         ]);
         let mut client = Client::with_servers(&format!("{host}/deezer"), &format!("{host}/itunes"));
-        let found = client.look_up("daisy", "wifiskeleton")?;
+        let found = client.look_up("daisy", "wifiskeleton", None)?;
         assert_eq!(found.cover.as_deref(), Some(&b"big"[..]));
         assert!(client
-            .look_up("no such song", "wifiskeleton")?
+            .look_up("no such song", "wifiskeleton", None)?
             .cover
             .is_none());
         Ok(())
@@ -307,7 +385,36 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_lookup_is_an_error_and_not_a_miss() {
         let mut client = Client::with_servers("http://127.0.0.1:9/a", "http://127.0.0.1:9/b");
-        assert!(client.look_up("angel", "wifiskeleton").is_err());
+        assert!(client.look_up("angel", "wifiskeleton", None).is_err());
+    }
+
+    #[test]
+    fn matches_uploads_by_name_and_length() {
+        let hit = |title: &str, by: &str, seconds: f64, picture: &str| -> Hit {
+            let json = serde_json::json!({
+                "title": title, "uploader": by, "duration": seconds,
+                "thumbnails": [{"url": picture}]
+            });
+            serde_json::from_value(json).unwrap()
+        };
+        let hits = [
+            hit("angel (slowed)", "wifiskeleton", 80.0, "slowed"),
+            hit("angel", "someone else", 62.0, "stranger"),
+            hit("wifiskeleton - angel (reupload)", "archive", 64.5, "close"),
+            hit("angel [prod. x]", "WifiSkeleton", 62.3, "exact"),
+            hit("wifiskeleton - angels", "wifiskeleton", 200.0, "other song"),
+        ];
+        let length = Some(Duration::from_secs(62));
+        assert_eq!(
+            matches("angel", "wifiskeleton", length, &hits),
+            ["exact", "close"]
+        );
+
+        let title = "i used to drown my neopets";
+        let hits = [hit("I USED TO DROWN MY NEOPETS", "random", 121.0, "found")];
+        let length = Some(Duration::from_secs(120));
+        assert_eq!(matches(title, "wifiskeleton", length, &hits), ["found"]);
+        assert!(matches(title, "wifiskeleton", Some(Duration::from_secs(90)), &hits).is_empty());
     }
 
     #[test]
