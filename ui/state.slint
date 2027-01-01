@@ -13,6 +13,7 @@ export struct Song {
     length: string,
     cover: image,
     liked: bool,
+    selected: bool,
 }
 
 export enum Mark { free, owned, preview, waiting, running, failed }
@@ -127,6 +128,12 @@ export global App {
     callback show-side(side: Side);
     callback play-list(shuffled: bool);
     callback play-index(index: int);
+    callback click-song(row: int, toggle: bool, range: bool);
+    callback select-all();
+    /// Returns whether anything was selected.
+    callback select-none() -> bool;
+    /// Goes up with every click on a song.
+    in-out property <int> song-clicks;
     callback play-card(key: string);
     callback toggle-like(id: int);
     callback new-playlist();

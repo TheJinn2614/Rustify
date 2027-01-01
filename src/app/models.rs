@@ -130,6 +130,10 @@ pub struct SongModel {
     rows: RefCell<Vec<usize>>,
     /// Rows are numbered by position, and an empty one at the end clears the player bar.
     is_page: bool,
+    /// Selected songs, by ID.
+    selected: RefCell<HashSet<i64>>,
+    /// The song a shift-click selects from.
+    anchor: Cell<Option<i64>>,
     notify: ModelNotify,
 }
 
@@ -140,6 +144,8 @@ impl SongModel {
             tracks: RefCell::default(),
             rows: RefCell::default(),
             is_page,
+            selected: RefCell::default(),
+            anchor: Cell::default(),
             notify: ModelNotify::default(),
         }
     }
@@ -151,8 +157,72 @@ impl SongModel {
         }
         self.tracks.replace(tracks);
         self.rows.replace(rows);
+        let here: HashSet<i64> = self.ids().into_iter().collect();
+        self.selected.borrow_mut().retain(|id| here.contains(id));
         self.notify.reset();
         true
+    }
+
+    /// The songs on the page, top to bottom.
+    fn ids(&self) -> Vec<i64> {
+        let (tracks, rows) = (self.tracks.borrow(), self.rows.borrow());
+        rows.iter().map(|&index| tracks[index].id).collect()
+    }
+
+    /// The selected songs, top to bottom.
+    pub fn selection(&self) -> Vec<i64> {
+        let selected = self.selected.borrow();
+        let mut ids = self.ids();
+        ids.retain(|id| selected.contains(id));
+        ids
+    }
+
+    /// Selects the way file lists do: a plain click picks one row, `toggle` adds or drops one,
+    /// and `range` picks everything from the last clicked row to this one.
+    pub fn click(&self, row: usize, toggle: bool, range: bool) {
+        let ids = self.ids();
+        let Some(&id) = ids.get(row) else {
+            return;
+        };
+        let anchor = self.anchor.get().filter(|_| range);
+        let anchor = anchor.and_then(|anchor| ids.iter().position(|&id| id == anchor));
+        let mut selected = self.selected.borrow().clone();
+        if !toggle {
+            selected.clear();
+        }
+        match anchor {
+            Some(from) => selected.extend(&ids[from.min(row)..=from.max(row)]),
+            None => {
+                self.anchor.set(Some(id));
+                if !selected.insert(id) && toggle {
+                    selected.remove(&id);
+                }
+            }
+        }
+        self.select(selected);
+    }
+
+    pub fn select_all(&self) {
+        self.select(self.ids().into_iter().collect());
+    }
+
+    pub fn select_none(&self) {
+        self.anchor.set(None);
+        self.select(HashSet::new());
+    }
+
+    fn select(&self, selected: HashSet<i64>) {
+        let old = self.selected.replace(selected);
+        let changed: Vec<usize> = {
+            let new = self.selected.borrow();
+            let ids = self.ids().into_iter().enumerate();
+            ids.filter(|(_, id)| old.contains(id) != new.contains(id))
+                .map(|(row, _)| row)
+                .collect()
+        };
+        for row in changed {
+            self.notify.row_changed(row);
+        }
     }
 
     pub fn indexes(&self) -> Vec<usize> {
@@ -228,6 +298,7 @@ impl Model for SongModel {
                 .map_or("-:--".into(), |ms| clock(ms).into()),
             cover: self.covers.get(track, Size::Small),
             liked: track.liked_at.is_some(),
+            selected: self.selected.borrow().contains(&track.id),
         })
     }
 

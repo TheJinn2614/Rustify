@@ -35,6 +35,8 @@ cargo run --release --bin rustify-cli -- play daft punk
 Right-click a song, playlist, artist or album for its menu. Each entry shows the key that picks it,
 such as `Q` for *Add to queue*.
 
+Click, `ctrl`+click, `shift`+click and `ctrl`+`A` select songs, and the menu then works on all of them.
+
 Drag songs in the queue to change their order. *Clear queue* stops the music after the current song.
 
 Type in the search box and press Enter to search SoundCloud and YouTube as well, or paste a link to a

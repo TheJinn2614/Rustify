@@ -46,6 +46,10 @@ export component MainWindow inherits Window {
         key-pressed(event) => {
             if event.modifiers.control && (event.text == "f" || event.text == "k") {
                 search.start-typing();
+            } else if event.modifiers.control && event.text == "a" {
+                App.select-all();
+            } else if event.text == Key.Escape {
+                return App.select-none() ? accept : reject;
             } else if event.text == " " {
                 App.toggle-play();
             } else if event.modifiers.control && event.text == Key.RightArrow {
@@ -145,13 +149,16 @@ export component MainWindow inherits Window {
         mouse-cursor: ew-resize;
         moved => {
             if self.pressed {
-                App.sidebar-width = clamp(App.sidebar-width + self.mouse-x - self.pressed-x, 200px, 420px);
+                App.sidebar-width = clamp(App.sidebar-width + self.mouse-x - self.pressed-x, 220px, 420px);
             }
         }
         pointer-event(event) => {
             if event.kind == PointerEventKind.up { App.setting-changed(); }
         }
     }
+
+    property <int> song-clicks: App.song-clicks;
+    changed song-clicks => { keys.focus(); }
 
     if App.menu-open: MenuLayer { width: 100%; height: 100%; }
     property <bool> menu-open: App.menu-open;

@@ -37,7 +37,9 @@ component Chip inherits Rectangle {
     in property <bool> selected;
     callback clicked;
     height: 28px;
-    width: label.preferred-width + 24px;
+    /// Space on either side of the text.
+    in property <length> margin: 12px;
+    width: label.preferred-width + 2 * root.margin;
     border-radius: 14px;
     background: root.selected ? Theme.text.with-alpha(0.92) : touch.has-hover ? Theme.fill-hover : Theme.fill;
     animate background { duration: Theme.quick; }
@@ -340,6 +342,8 @@ export component DialogLayer inherits Rectangle {
 }
 
 export component Sidebar inherits Glass {
+    /// Narrower tabs, so all three fit in a narrow sidebar.
+    private property <length> tab-margin: clamp((root.width - 184px) / 6, 5px, 12px);
     VerticalLayout {
         padding: 12px;
         padding-top: 14px;
@@ -367,9 +371,9 @@ export component Sidebar inherits Glass {
             padding-left: 6px;
             padding-bottom: 8px;
             spacing: 6px;
-            Chip { text: "Playlists"; selected: App.side == Side.playlists; clicked => { App.show-side(Side.playlists); } }
-            Chip { text: "Artists"; selected: App.side == Side.artists; clicked => { App.show-side(Side.artists); } }
-            Chip { text: "Albums"; selected: App.side == Side.albums; clicked => { App.show-side(Side.albums); } }
+            Chip { margin: root.tab-margin; text: "Playlists"; selected: App.side == Side.playlists; clicked => { App.show-side(Side.playlists); } }
+            Chip { margin: root.tab-margin; text: "Artists"; selected: App.side == Side.artists; clicked => { App.show-side(Side.artists); } }
+            Chip { margin: root.tab-margin; text: "Albums"; selected: App.side == Side.albums; clicked => { App.show-side(Side.albums); } }
             Rectangle { horizontal-stretch: 1; }
         }
 

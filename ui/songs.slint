@@ -7,10 +7,16 @@ export component SongRow inherits Rectangle {
     in property <Song> song;
     private property <bool> current: root.song.id == App.current.id;
     private property <bool> lit: touch.has-hover || cover-touch.has-hover || like.has-hover;
+    /// The last click was about selecting, so it doesn't play anything.
+    private property <bool> selecting;
     private property <bool> wide: root.width > 640px;
 
-    function maybe-open-menu(event: PointerEvent, origin: Point, x: length, y: length) {
-        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+    function pressed(event: PointerEvent, origin: Point, x: length, y: length) {
+        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+            root.selecting = event.modifiers.control || event.modifiers.shift;
+            App.click-song(root.song.index, event.modifiers.control, event.modifiers.shift);
+            App.song-clicks += 1;
+        } else if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
             App.open-menu("row:" + root.song.index, origin.x + x, origin.y + y);
         }
     }
@@ -22,12 +28,12 @@ export component SongRow inherits Rectangle {
         width: parent.width - 14px;
         height: 54px;
         border-radius: Theme.small-radius;
-        background: root.current ? Theme.accent.with-alpha(0.16) : root.lit ? Theme.fill : transparent;
+        background: root.song.selected ? Theme.text.with-alpha(0.19) : root.current ? Theme.accent.with-alpha(0.16) : root.lit ? Theme.fill : transparent;
         animate background { duration: Theme.quick; }
 
         touch := TouchArea {
-            double-clicked => { App.play-index(root.song.index); }
-            pointer-event(event) => { root.maybe-open-menu(event, self.absolute-position, self.mouse-x, self.mouse-y); }
+            double-clicked => { if !root.selecting { App.play-index(root.song.index); } }
+            pointer-event(event) => { root.pressed(event, self.absolute-position, self.mouse-x, self.mouse-y); }
         }
 
         HorizontalLayout {
@@ -58,8 +64,9 @@ export component SongRow inherits Rectangle {
                     }
                     cover-touch := TouchArea {
                         mouse-cursor: pointer;
-                        pointer-event(event) => { root.maybe-open-menu(event, self.absolute-position, self.mouse-x, self.mouse-y); }
+                        pointer-event(event) => { root.pressed(event, self.absolute-position, self.mouse-x, self.mouse-y); }
                         clicked => {
+                            if root.selecting { return; }
                             if root.current { App.toggle-play(); } else { App.play-index(root.song.index); }
                         }
                     }

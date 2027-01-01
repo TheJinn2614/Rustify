@@ -259,7 +259,7 @@ impl App {
         state.set_close_to_tray(self.settings.close_to_tray);
         state.set_find_covers(self.settings.find_covers);
         state.set_sidebar_open(self.settings.sidebar_open);
-        state.set_sidebar_width(self.settings.sidebar_width.clamp(200.0, 420.0));
+        state.set_sidebar_width(self.settings.sidebar_width.clamp(220.0, 420.0));
         self.show_side();
         self.ui
             .global::<ui::Theme>()
@@ -354,6 +354,21 @@ impl App {
                 let tracks = app.songs.indexes();
                 let shuffled = app.settings.shuffled;
                 app.play(&app.open_title(), tracks, Some(row as usize), shuffled, false);
+            };
+            on_click_song(row, toggle, range) => |app, row: i32, toggle: bool, range: bool| {
+                app.songs.click(row as usize, toggle, range);
+            };
+            on_select_all() => |app| {
+                // Not while only the first few are on screen.
+                let state = app.state();
+                let whole = match state.get_page() {
+                    ui::Page::Tracks => true,
+                    ui::Page::Search => !state.get_online(),
+                    _ => false,
+                };
+                if whole {
+                    app.songs.select_all();
+                }
             };
             on_play_card(key) => |app, key: slint::SharedString| app.play_card(&key);
             on_toggle_like(id) => |app, id: i32| app.toggle_like(id as i64);
@@ -478,7 +493,15 @@ impl App {
             };
         }
 
-        // Separate, because this one answers.
+        // Separate, because these answer.
+        state.on_select_none(|| {
+            let mut any = false;
+            with_app(|app| {
+                any = !app.songs.selection().is_empty();
+                app.songs.select_none();
+            });
+            any
+        });
         state.on_press_menu(|key| {
             let mut opens_playlists = false;
             with_app(|app| opens_playlists = app.press_menu(&key));
@@ -523,6 +546,7 @@ impl App {
             "search" => ui::Page::Search,
             _ => ui::Page::Tracks,
         };
+        self.songs.select_none();
         // Coming back to online results, which stay until the next search.
         if section == "search" && self.state().get_query().is_empty() {
             self.state().set_query(self.online.asked.as_str().into());
@@ -849,6 +873,16 @@ impl App {
             _ => target.strip_prefix("track:").and_then(|id| id.parse().ok()),
         };
         let song = song.and_then(|id| self.catalogue.get(id));
+        // A right click on one of several selected songs is about all of them.
+        let mut several = Vec::new();
+        if let (Some(row), Some(song)) = (row, song) {
+            let selected = self.songs.selection();
+            if !selected.contains(&song.id) {
+                self.songs.click(row, false, false);
+            } else if selected.len() > 1 {
+                several = selected;
+            }
+        }
 
         let icons = self.ui.global::<ui::Icons>();
         let entry = |id: &str, text: &str, key: &str, icon: Image| ui::MenuEntry {
@@ -871,7 +905,24 @@ impl App {
         let next = entry("next", "Play next", "N", icons.get_next());
 
         let mut entries = vec![entry("play", "Play", "P", icons.get_play())];
-        let songs = if let Some(song) = song {
+        let songs = if !several.is_empty() {
+            entries.extend([queue, next, divided(add)]);
+            let liked = |&id: &i64| self.catalogue.get(id).is_some_and(|t| t.liked_at.is_some());
+            entries.push(if several.iter().all(liked) {
+                entry("like", "Remove from Liked Songs", "L", icons.get_liked())
+            } else {
+                entry("like", "Add to Liked Songs", "L", icons.get_heart())
+            });
+            if playlist_id(self.section()).is_some() {
+                entries.push(entry(
+                    "remove",
+                    "Remove from playlist",
+                    "X",
+                    icons.get_remove(),
+                ));
+            }
+            several
+        } else if let Some(song) = song {
             entries.extend([queue, next]);
             if queue_index.is_some() {
                 entries.push(entry(
@@ -974,6 +1025,13 @@ impl App {
             return;
         }
         match id {
+            "play" if menu.songs.len() > 1 && menu.row.is_some() => {
+                let songs = menu.songs.iter();
+                let indexes = songs.filter_map(|&id| self.catalogue.index_of(id));
+                let title = self.open_title();
+                self.play(&title, indexes.collect(), Some(0), false, false);
+            }
+            "like" if menu.songs.len() > 1 => self.like_all(&menu.songs),
             "play" if menu.queue_index.is_some() => {
                 let index = menu.queue_index.unwrap_or_default();
                 self.player.send(Command::JumpTo(index));
@@ -1007,7 +1065,10 @@ impl App {
             "new-playlist" => self.ask_dialog(Dialog::New(menu.songs)),
             "remove" => {
                 if let Some(playlist) = playlist_id(self.section()) {
-                    let result = self.library.remove_from_playlist(playlist, song);
+                    let result = menu
+                        .songs
+                        .iter()
+                        .try_for_each(|&song| self.library.remove_from_playlist(playlist, song));
                     self.playlists_changed(result);
                 }
             }
@@ -1198,6 +1259,25 @@ impl App {
         if self.section() == "liked" {
             self.show_list("liked");
         }
+    }
+
+    /// Likes all of these, or unlikes them if they all are already.
+    fn like_all(&mut self, songs: &[i64]) {
+        let is_liked = |&id: &i64| self.catalogue.get(id).is_some_and(|t| t.liked_at.is_some());
+        let liked = !songs.iter().all(is_liked);
+        for &id in songs {
+            // Ones that are liked already keep their place.
+            if self.catalogue.get(id).is_some_and(|t| t.liked_at.is_some()) == liked {
+                continue;
+            }
+            if let Err(error) = self.library.set_liked(id, liked) {
+                self.toast(&format!("Could not save that: {error}"));
+                break;
+            }
+            self.catalogue.set_liked(id, liked);
+        }
+        self.show_library();
+        self.show_current();
     }
 
     fn set_volume(&mut self, volume: u8) {
