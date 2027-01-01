@@ -1,96 +1,127 @@
-# rustify
+# Rustify
 
-A lightweight local music player for Windows, written in Rust.
+A lightweight, glassy music player for Windows, written in Rust. It plays the music on your own
+drives, in one small process.
 
-**Status.** Library, playback, queue, search, likes, playlists, themes, media keys, online covers
-and downloads from SoundCloud and YouTube.
+> **Work in progress.** Everything below works, but it is new, so expect bugs and changes. Lyrics, an
+> equalizer, crossfade and a proper setup file are planned.
 
-## Setup
+## RAM use
 
-Needs [Rust](https://rustup.rs) 1.95 or newer and the Visual Studio C++ build tools
+| | RAM |
+|---|---|
+| Maximised on the cover screen, song playing, all animations on | 48 MB |
+| Minimised, song playing | 1.8 MB |
+
+Measured on one Windows PC with version 0.6.0. When minimised, Rustify hands the memory it isn't using
+back to Windows, and takes it again when you open it.
+
+## Features
+
+- Playlists, liked songs, artists, albums and a queue you can rearrange
+- Search and sorting in every list
+- A full-window cover screen that moves with the music
+- Eleven themes, with sliders for blur, transparency and colour, and Spicetify colour schemes can be imported
+- Missing covers looked up online
+- Search and downloads from SoundCloud and YouTube
+- Playlist import from Spotify
+- Media keys that work from anywhere
+
+## Install
+
+There is no setup file yet, so you build it yourself. You need Windows 10 or 11,
+[Rust](https://rustup.rs) 1.95 or newer, and the Visual Studio C++ build tools
 ("Desktop development with C++").
 
-## Usage
-
 ```powershell
-cargo run --release -- --install            # build it and add it to the Start menu
-cargo run --release                         # just open it
-cargo run --release --no-default-features   # without the glass renderer, for a faster build
-cargo test
+git clone https://github.com/TheJinn2614/rustify.git
+cd rustify
+cargo run --release -- --install
 ```
 
-Installing copies the app to `%LOCALAPPDATA%\Programs\Rustify`. Run the same command to update it.
+The first build takes a few minutes. It copies the app to `%LOCALAPPDATA%\Programs\Rustify` and adds it
+to the Start menu. To update, run `git pull` and the last command again.
 
-`check.cmd` tests, builds and scans `D:\Music` in one go, and saves the results to `tmp\report.txt`.
+## Using it
 
-Media keys work from anywhere. In the app: `space` play or pause, left/right seek, `ctrl`+left/right previous or next, `ctrl`+`F` search.
+### Keys
 
-Every list can be searched with the magnifying glass next to Shuffle or Ctrl+F, and sorted with the
-button before it. Ctrl+K searches the whole library.
+| Key | What it does |
+|---|---|
+| `Space` | Play or pause |
+| `Left` / `Right` | Seek |
+| `Ctrl`+`Left` / `Ctrl`+`Right` | Previous or next song |
+| `Ctrl`+`F` | Search in the open list |
+| `Ctrl`+`K` | Search the whole library |
+| `Ctrl`+`A` | Select every song in the list |
+| `F` or `F11` | Full screen, on the cover screen |
+| `Esc` | Close the cover screen or a search |
 
-The two buttons left of the queue button open the cover screen and the lyrics (which are still to
-come) over the whole window. F or F11 makes it full screen, Esc closes it, and the controls fade
-away when the mouse rests. A switch in the settings keeps its background still.
+`Ctrl`+click and `Shift`+click select several songs. Right-click a song, playlist, artist or album for
+its menu. Each entry shows the key that picks it, such as `Q` for *Add to queue*.
 
-There is also a command line version:
+### Cover screen
+
+The first button left of the queue button opens it. The controls fade away when the mouse rests. The
+second button opens the lyrics view, which is still empty. A setting keeps the background still.
+
+### Downloads
+
+Type in the search box and press Enter to search SoundCloud and YouTube, or paste a link to a song or
+playlist from there. Downloads go into your music folder in the quality the site offers, with title,
+artist and cover. Rustify fetches [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
+[Deno](https://deno.com) for this by itself and keeps yt-dlp up to date.
+
+Only download what you have the right to, and mind the terms of the site it comes from.
+
+### Import from Spotify
+
+Save a playlist as CSV with [Exportify](https://exportify.app), then choose *Import from Spotify* in the
+sidebar. Songs you already have go straight into the new playlist. The rest are downloaded only if the
+artist (or YouTube on their behalf) posted them with the same title and length. Anything less certain is
+listed for you to choose from.
+
+### Themes
+
+A theme is a small `.toml` file in `%LOCALAPPDATA%\Rustify\themes`. *Save current look* in the settings
+makes one to start from, and edits to the active theme show up as soon as the file is saved.
+
+## Good to know
+
+- Music you already have is only ever read. Downloads are added next to it and never replace a file.
+- Drives are recognised by their serial number, so a changed drive letter doesn't matter.
+- Songs on an unplugged drive stay in the library. Songs whose file was deleted come back if it does.
+- The current and next song are held in RAM, still compressed, so a sleeping drive causes no gaps.
+- Settings, themes, covers and the library live in `%LOCALAPPDATA%\Rustify`.
+
+## For developers
 
 ```powershell
-cargo run --release --bin rustify-cli -- scan "D:\Music"
+cargo run --release                         # open it without installing
+cargo run --release --no-default-features   # without the glass renderer, for a faster build
+cargo test
+
+cargo run --release --bin rustify-cli -- scan "D:\Music"     # the command line version
 cargo run --release --bin rustify-cli -- play daft punk
 ```
 
-Right-click a song, playlist, artist or album for its menu. Each entry shows the key that picks it,
-such as `Q` for *Add to queue*.
-
-Click, `ctrl`+click, `shift`+click and `ctrl`+`A` select songs, and the menu then works on all of them.
-
-Drag songs in the queue to change their order. *Clear queue* stops the music after the current song.
-
-Type in the search box and press Enter to search SoundCloud and YouTube as well, or paste a link to a
-song or playlist from there. Downloads go into the music folder in the quality the site offers, with
-title, artist and cover. Rustify fetches yt-dlp and Deno for this by itself, into
-`%LOCALAPPDATA%\Rustify\tools`, and keeps them up to date.
-
-*Import from Spotify* in the sidebar takes a playlist saved as CSV with [Exportify](https://exportify.app).
-Songs already in the library go straight into the new playlist. The rest are downloaded only if the artist
-(or YouTube on their behalf) posted them with the same title and length. Anything less certain is listed
-to choose from.
-
-## Themes
-
-A theme is a small `.toml` file in `%LOCALAPPDATA%\Rustify\themes`. *Save current look* in the settings
-makes one to start from. Edits to the active theme show up as soon as the file is saved. Spicetify's
-`color.ini` files can be imported too.
-
-## Where things are
-
-| Folder | What |
+| Where | What |
 |---|---|
 | `ui/` | The interface, in Slint |
 | `src/app.rs`, `src/app/` | Connects the interface to everything else |
-| `src/player.rs` | Playback engine, on its own thread |
-| `src/covers.rs`, `src/online.rs` | Covers, from the files or from the internet |
-| `src/ytdlp.rs`, `src/download.rs`, `src/remux.rs` | Online search, and downloads into the library |
-| `src/import.rs`, `src/app/import.rs` | Playlists from Spotify |
-| `src/tools.rs` | Fetches and updates yt-dlp and Deno |
-| `src/backdrop.rs` | The blurred background |
-| `src/media.rs` | Media keys and the song in Windows' media controls |
-| `src/install.rs` | Start menu shortcut |
-| `src/theme.rs`, `src/settings.rs` | Themes and settings |
+| `src/player.rs`, `src/decoder.rs`, `src/output.rs` | Playback |
 | `src/scanner.rs`, `src/db.rs` | Library |
+| `src/covers.rs`, `src/online.rs` | Covers, from the files or from the internet |
+| `src/stage.rs`, `src/backdrop.rs` | The cover screen's pictures and the blurred background |
+| `src/ytdlp.rs`, `src/download.rs`, `src/remux.rs` | Online search and downloads |
+| `src/tools.rs` | Fetches yt-dlp and Deno |
+| `src/import.rs` | Playlists from Spotify |
+| `src/theme.rs`, `src/settings.rs` | Themes and settings |
 
-Settings, themes, covers and the library live in `%LOCALAPPDATA%\Rustify`.
+## License and credits
 
-## How it behaves
+Rustify is under the [MIT license](LICENSE). It is a personal project and has nothing to do with Spotify,
+SoundCloud or YouTube.
 
-- Music you already have is only ever read. Downloads are added next to it, and never replace a file.
-- Drives are recognised by volume serial, so a changed drive letter doesn't matter.
-- Tracks on an unplugged drive show as offline and stay in the library.
-- Tracks whose file was deleted are marked missing, and come back if the file does.
-- The current and next song are held in RAM, still compressed, so a sleeping drive causes no gaps.
-- Playback follows the default sound device when it changes.
-
-## Credits
-
-Interface made with [Slint](https://slint.dev). Icons by [Lucide](https://lucide.dev) (ISC), font
-[Inter](https://rsms.me/inter/) (OFL).
+Interface made with [Slint](https://slint.dev), which has its own license. Icons by
+[Lucide](https://lucide.dev) (ISC), font [Inter](https://rsms.me/inter/) (OFL).
