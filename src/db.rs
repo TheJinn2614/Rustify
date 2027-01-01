@@ -152,6 +152,11 @@ pub struct Stats {
 }
 
 impl Library {
+    /// Lets go of the pages it keeps in RAM.
+    pub fn tidy(&self) {
+        let _ = self.conn.execute_batch("PRAGMA shrink_memory");
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

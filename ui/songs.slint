@@ -137,6 +137,77 @@ export component SongList inherits Rectangle {
     }
 }
 
+/// A button that opens into a box for searching the list.
+component ListSearch inherits Rectangle {
+    property <int> wanted: App.list-search-wanted;
+    changed wanted => { input.focus(); input.select-all(); }
+
+    width: App.list-search-open ? 220px : 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: touch.has-hover || input.has-focus ? Theme.fill-hover : Theme.fill;
+    border-width: App.list-search-open ? 1px : 0px;
+    border-color: input.has-focus ? Theme.accent.with-alpha(0.7) : Theme.edge;
+    clip: true;
+    animate width { duration: Theme.quick * 1.4; easing: ease-out; }
+    animate background { duration: Theme.quick; }
+
+    touch := TouchArea {
+        mouse-cursor: App.list-search-open ? MouseCursor.text : MouseCursor.pointer;
+        accessible-role: button;
+        accessible-label: "Search in this list";
+        clicked => {
+            App.list-search-open = true;
+            input.focus();
+        }
+    }
+    Icon { x: 10px; source: @image-url("icons/search.svg"); size: 16px; tint: App.list-query != "" ? Theme.accent : touch.has-hover ? Theme.text : Theme.muted; }
+    if App.list-search-open && App.list-query == "": Label { x: 36px; width: 150px; text: "Search in here"; color: Theme.muted; }
+    input := TextInput {
+        x: 36px;
+        width: parent.width - 36px - 32px;
+        visible: App.list-search-open;
+        enabled: App.list-search-open;
+        text <=> App.list-query;
+        color: Theme.text;
+        font-family: Theme.font;
+        font-size: 13px;
+        vertical-alignment: center;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        edited => { App.narrow-list(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                App.list-query = "";
+                App.list-search-open = false;
+                App.narrow-list();
+                // Hands the keyboard back to the player.
+                App.song-clicks += 1;
+                return accept;
+            }
+            if event.text == Key.Return {
+                App.song-clicks += 1;
+                return accept;
+            }
+            reject
+        }
+    }
+    if App.list-search-open: IconButton {
+        x: parent.width - 32px;
+        width: 28px;
+        height: 28px;
+        icon: @image-url("icons/x.svg");
+        icon-size: 14px;
+        label: "Close";
+        clicked => {
+            App.list-query = "";
+            App.list-search-open = false;
+            App.narrow-list();
+            App.song-clicks += 1;
+        }
+    }
+}
+
 export component TracksPage inherits VerticalLayout {
     spacing: 16px;
 
@@ -184,6 +255,15 @@ export component TracksPage inherits VerticalLayout {
                     icon: @image-url("icons/shuffle.svg");
                     clicked => { App.play-list(true); }
                 }
+                sort-button := IconButton {
+                    icon: @image-url("icons/arrow-down-up.svg");
+                    icon-size: 16px;
+                    label: "Sorted by: " + App.list-sort;
+                    filled: true;
+                    active: App.list-sort != "Original order";
+                    clicked => { App.open-menu("sort", sort-button.absolute-position.x, sort-button.absolute-position.y + 42px); }
+                }
+                ListSearch { }
                 if App.list-is-playlist: IconButton {
                     icon: @image-url("icons/pencil.svg");
                     icon-size: 16px;
@@ -206,7 +286,7 @@ export component TracksPage inherits VerticalLayout {
         vertical-alignment: top;
         vertical-stretch: 1;
         color: Theme.muted;
-        text: App.list-is-playlist ? "This playlist is empty. Right-click a song and pick Add to playlist."
+        text: App.list-query != "" ? "No song here matches that." : App.list-is-playlist ? "This playlist is empty. Right-click a song and pick Add to playlist."
             : App.section == "liked" ? "Nothing here yet. Press the heart on a song to keep it here."
             : App.section == "recent" ? "Songs you listen to will show up here."
             : "No songs here.";

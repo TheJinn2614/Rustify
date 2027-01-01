@@ -6,18 +6,22 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW,
-    GetWindowThreadProcessId, MessageBoxW, PostMessageW, RegisterClassW, SetForegroundWindow,
-    MB_ICONERROR, MB_OK, WINDOW_EX_STYLE, WM_APP, WNDCLASSW, WS_OVERLAPPED,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, GetCursorPos,
+    GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, MessageBoxW, PostMessageW,
+    RegisterClassW, SetForegroundWindow, MB_ICONERROR, MB_OK, WINDOW_EX_STYLE, WM_APP, WNDCLASSW,
+    WS_OVERLAPPED,
 };
 
 use crate::theme::Rgb;
@@ -133,6 +137,34 @@ fn set<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
     let size = std::mem::size_of::<T>() as u32;
     // Fails on Windows versions without the attribute, which is fine.
     let _ = unsafe { DwmSetWindowAttribute(hwnd, attribute, (value as *const T).cast(), size) };
+}
+
+/// Whether the user is working in this window.
+pub fn is_in_front(window: &slint::Window) -> bool {
+    native(window).is_some_and(|hwnd| unsafe { GetForegroundWindow() } == hwnd)
+}
+
+/// Where the mouse is while it is over the window.
+pub fn pointer_over(window: &slint::Window) -> Option<(i32, i32)> {
+    let hwnd = native(window)?;
+    let (mut point, mut area) = (POINT::default(), RECT::default());
+    unsafe {
+        GetCursorPos(&mut point).ok()?;
+        GetWindowRect(hwnd, &mut area).ok()?;
+    }
+    let inside =
+        (area.left..area.right).contains(&point.x) && (area.top..area.bottom).contains(&point.y);
+    inside.then_some((point.x, point.y))
+}
+
+/// Keeps the screen from turning off, as video players do. Has to be undone.
+pub fn keep_screen_on(on: bool) {
+    let wanted = if on {
+        ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    unsafe { SetThreadExecutionState(wanted) };
 }
 
 pub fn show_error(message: &str) {

@@ -1,5 +1,6 @@
 //! What the user chose, kept in `settings.toml`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -27,6 +28,19 @@ pub enum Side {
     Albums,
 }
 
+/// The order of a list of songs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sort {
+    /// The list's own, such as the order songs were added to a playlist.
+    #[default]
+    Own,
+    Title,
+    Artist,
+    Newest,
+    Length,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -46,7 +60,11 @@ pub struct Settings {
     pub sidebar_width: f32,
     pub side: Side,
     pub last_track: Option<i64>,
+    /// Whether the cover screen's background drifts.
+    pub stage_motion: bool,
     pub look: Look,
+    /// Lists that aren't in their own order.
+    pub sorts: BTreeMap<String, Sort>,
 }
 
 impl Default for Settings {
@@ -66,7 +84,9 @@ impl Default for Settings {
             sidebar_width: 262.0,
             side: Side::Playlists,
             last_track: None,
+            stage_motion: true,
             look: Look::default(),
+            sorts: BTreeMap::new(),
         }
     }
 }
@@ -102,6 +122,7 @@ mod tests {
             volume: 12,
             repeat: Repeat::One,
             picture: Some("D:\\a.png".into()),
+            sorts: [("album:a\u{1f}b".to_string(), Sort::Title)].into(),
             ..Settings::default()
         };
         settings.save(&path)?;

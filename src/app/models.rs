@@ -14,9 +14,9 @@ use crate::clock;
 use crate::covers::{Covers, Key, Size, Subject};
 use crate::db::Track;
 
-/// Covers held in RAM, about 20 KB each when small and 380 KB when large.
-const KEEP_SMALL: usize = 300;
-const KEEP_LARGE: usize = 32;
+/// Covers held in RAM, about 20 KB each when small and 190 KB when large.
+const KEEP_SMALL: usize = 160;
+const KEEP_LARGE: usize = 28;
 
 /// `None` is a song without a cover. The number says when it was last used.
 type Loaded = HashMap<(Key, Size), (Option<Image>, u64)>;

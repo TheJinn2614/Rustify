@@ -9,6 +9,7 @@ use anyhow::Result;
 use super::models::CardItem;
 use crate::db::{Library, Playlist, Track};
 use crate::online::{lead, letters};
+use crate::settings::Sort;
 
 const SHELF: usize = 12;
 /// Songs to try for a cover before settling for none.
@@ -219,6 +220,42 @@ impl Catalogue {
         found.into_iter().map(|(_, index)| index).collect()
     }
 
+    /// Keeps the songs of a list that contain every word, in their order.
+    pub fn narrow(&self, songs: &mut Vec<usize>, query: &str) {
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        if words.is_empty() {
+            return;
+        }
+        songs.retain(|&index| {
+            let track = &self.tracks[index];
+            let texts = [
+                Some(&track.title),
+                track.artist.as_ref(),
+                track.album.as_ref(),
+            ];
+            let texts = texts.map(|text| text.map_or(String::new(), |text| text.to_lowercase()));
+            words
+                .iter()
+                .all(|word| texts.iter().any(|text| text.contains(word)))
+        });
+    }
+
+    pub fn sort(&self, songs: &mut [usize], by: Sort) {
+        let track = |&index: &usize| &self.tracks[index];
+        let title = |index: &usize| track(index).title.to_lowercase();
+        match by {
+            Sort::Own => {}
+            Sort::Title => songs.sort_by_cached_key(title),
+            Sort::Artist => songs.sort_by_cached_key(|index| {
+                let artist = track(index).artist.as_ref().map(|a| a.to_lowercase());
+                (artist.is_none(), artist, title(index))
+            }),
+            Sort::Newest => songs.sort_by_key(|index| std::cmp::Reverse(track(index).added_at)),
+            Sort::Length => songs.sort_by_key(|index| track(index).duration_ms.unwrap_or(i64::MAX)),
+        }
+    }
+
     pub fn artist_key(&self, id: i64) -> Option<String> {
         let artists = self.artists_of(self.get(id)?);
         Some(format!("artist:{}", artists.first()?))
@@ -390,6 +427,26 @@ mod tests {
             tracks: vec![4, 99, 1],
         };
         Catalogue::new(tracks, vec![playlist])
+    }
+
+    #[test]
+    fn narrows_and_sorts_lists() {
+        let catalogue = catalogue();
+        let narrowed = |query: &str| {
+            let mut songs = vec![3, 1, 2, 0];
+            catalogue.narrow(&mut songs, query);
+            songs
+        };
+        assert_eq!(narrowed("LOVE helen"), [1, 2]);
+        assert_eq!(narrowed(" "), [3, 1, 2, 0]);
+        assert!(narrowed("nothing").is_empty());
+        let mut songs = vec![3, 1, 2, 0];
+        catalogue.sort(&mut songs, Sort::Own);
+        assert_eq!(songs, [3, 1, 2, 0]);
+        catalogue.sort(&mut songs, Sort::Title);
+        assert_eq!(songs, [0, 1, 3, 2]);
+        catalogue.sort(&mut songs, Sort::Artist);
+        assert_eq!(songs, [2, 1, 3, 0]);
     }
 
     #[test]

@@ -33,6 +33,18 @@ export struct OnlineSong {
     track: int,
 }
 
+export enum StageMode { off, cover, lyrics }
+
+/// A song's pictures on the cover screen.
+export struct StageArt {
+    cover: image,
+    mist: image,
+    cloud: image,
+    glow: image,
+    accent: color,
+    seed: int,
+}
+
 /// Something with a cover that opens or plays: an album, an artist or a song.
 export struct Card {
     key: string,
@@ -125,6 +137,13 @@ export global App {
     in-out property <string> greeting;
     in-out property <bool> empty;
     in-out property <bool> scanning;
+    /// Searches in the open list.
+    in-out property <string> list-query;
+    in-out property <bool> list-search-open;
+    /// Goes up when the keyboard should go there.
+    in-out property <int> list-search-wanted;
+    in-out property <string> list-sort;
+    callback narrow-list();
     callback search(query: string);
     callback show-side(side: Side);
     callback play-list(shuffled: bool);
@@ -251,6 +270,32 @@ export global App {
     callback move-in-queue(from: int, to: int, queued: bool);
     callback clear-queue();
 
+    // Cover screen
+    in-out property <StageMode> stage;
+    /// Two layers, so a new song fades in over the last.
+    in-out property <StageArt> stage-a;
+    in-out property <StageArt> stage-b;
+    in-out property <bool> stage-shows-b;
+    in-out property <image> stage-grain;
+    in-out property <string> stage-title;
+    in-out property <string> stage-artist;
+    /// Off while the song's name changes.
+    in-out property <bool> stage-text: true;
+    /// Seconds of movement so far.
+    in-out property <float> stage-time;
+    in-out property <float> stage-pulse;
+    in-out property <string> stage-wave;
+    in-out property <string> stage-wave-low;
+    /// Nobody touched the mouse for a while, so only the art is left.
+    in-out property <bool> stage-asleep;
+    in-out property <bool> stage-fullscreen;
+    in-out property <bool> stage-motion: true;
+    callback toggle-stage(mode: StageMode);
+    /// Leaves full screen first, if it is on.
+    callback close-stage();
+    callback stir-stage();
+    callback toggle-fullscreen();
+
     // Look
     in-out property <image> backdrop-a;
     in-out property <image> backdrop-b;
@@ -301,6 +346,7 @@ export global Icons {
     out property <image> next: @image-url("icons/list-start.svg");
     out property <image> queue: @image-url("icons/list-plus.svg");
     out property <image> heart: @image-url("icons/heart.svg");
+    out property <image> check: @image-url("icons/check.svg");
     out property <image> add: @image-url("icons/plus.svg");
     out property <image> remove: @image-url("icons/circle-minus.svg");
     out property <image> picture: @image-url("icons/image.svg");

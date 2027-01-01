@@ -13,15 +13,20 @@ use anyhow::{Context, Result};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{ImageReader, RgbImage};
-use slint::{Rgb8Pixel, SharedPixelBuffer};
+use slint::{Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::db::Track;
 use crate::theme::{Look, Rgb, Theme};
-use crate::{backdrop, online, tags, tools, volume};
+use crate::{backdrop, online, stage, tags, tools, volume};
 
 /// Side of the covers kept on disk.
 const LARGE: u32 = 360;
 const SMALL: u32 = 84;
+/// Side of the covers on cards, which are never shown larger. Keeping the whole picture in RAM
+/// would take twice as much.
+const CARD: u32 = 256;
+/// Side of the sharper copy for the cover screen, kept next to the other if there is one.
+const BIG: u32 = 1000;
 
 /// How long to wait before looking online again for a song nobody knew.
 const LOOK_AGAIN: Duration = Duration::from_secs(14 * 24 * 60 * 60);
@@ -71,6 +76,17 @@ pub enum Done {
     /// These had no cover before and do now.
     Found(Vec<Key>),
     Backdrop(Backdrop),
+    /// For the cover screen, along with which song it is for.
+    Stage(i64, Box<Stage>),
+}
+
+/// Everything the cover screen shows of a song.
+pub struct Stage {
+    pub cover: Option<SharedPixelBuffer<Rgb8Pixel>>,
+    pub mist: SharedPixelBuffer<Rgb8Pixel>,
+    pub cloud: SharedPixelBuffer<Rgba8Pixel>,
+    pub glow: SharedPixelBuffer<Rgba8Pixel>,
+    pub accent: Rgb,
 }
 
 pub enum Source {
@@ -95,6 +111,7 @@ struct Jobs {
     idle: Vec<Track>,
     /// Only the latest one matters while a slider is being dragged.
     backdrop: Option<BackdropJob>,
+    stage: Option<Box<Track>>,
     quit: bool,
 }
 
@@ -166,6 +183,11 @@ impl Covers {
         self.add(|jobs| jobs.backdrop = Some(job));
     }
 
+    /// Gets a song ready for the cover screen.
+    pub fn stage(&self, track: Track) {
+        self.add(|jobs| jobs.stage = Some(Box::new(track)));
+    }
+
     fn add(&self, change: impl FnOnce(&mut Jobs)) {
         change(&mut self.jobs.0.lock().unwrap());
         self.jobs.1.notify_one();
@@ -183,7 +205,7 @@ struct Worker {
     folder: PathBuf,
     online: Arc<AtomicBool>,
     /// Songs for the finder to look up.
-    missing: Sender<Track>,
+    missing: Sender<Wanted>,
     drives: HashMap<String, PathBuf>,
     drives_checked: Option<Instant>,
     /// The last background picture, so dragging a slider doesn't decode it over and over.
@@ -194,11 +216,12 @@ impl Worker {
     fn run(mut self, done: impl Fn(Done)) {
         let _ = std::fs::create_dir_all(&self.folder);
         loop {
-            let (backdrop, cover, idle) = {
+            let (stage, backdrop, cover, idle) = {
                 let (lock, wake) = &*self.jobs;
                 let mut jobs = wake
                     .wait_while(lock.lock().unwrap(), |jobs| {
                         !jobs.quit
+                            && jobs.stage.is_none()
                             && jobs.backdrop.is_none()
                             && jobs.covers.is_empty()
                             && jobs.idle.is_empty()
@@ -207,12 +230,17 @@ impl Worker {
                 if jobs.quit {
                     return;
                 }
+                let stage = jobs.stage.take();
                 let backdrop = jobs.backdrop.take();
-                let cover = backdrop.is_none().then(|| jobs.covers.pop()).flatten();
-                let busy = backdrop.is_some() || cover.is_some();
+                let first = stage.is_some() || backdrop.is_some();
+                let cover = (!first).then(|| jobs.covers.pop()).flatten();
+                let busy = first || cover.is_some();
                 let idle = (!busy).then(|| jobs.idle.pop()).flatten();
-                (backdrop, cover, idle)
+                (stage, backdrop, cover, idle)
             };
+            if let Some(track) = stage {
+                done(Done::Stage(track.id, Box::new(self.stage(&track))));
+            }
             if let Some(track) = idle {
                 self.cover(&track);
             }
@@ -224,11 +252,12 @@ impl Worker {
                     Subject::Song(track) => self.cover(track),
                     Subject::Artist(name) => self.saved(&artist_file(name)).flatten(),
                 };
-                let cover = cover.map(|cover| match size {
-                    Size::Large => cover,
-                    Size::Small => {
-                        image::imageops::resize(&cover, SMALL, SMALL, FilterType::Triangle)
-                    }
+                let cover = cover.map(|cover| {
+                    let side = match size {
+                        Size::Large => CARD.min(cover.width()),
+                        Size::Small => SMALL,
+                    };
+                    image::imageops::resize(&cover, side, side, FilterType::Triangle)
                 });
                 done(Done::Cover(
                     subject.key(),
@@ -237,6 +266,63 @@ impl Worker {
                 ));
             }
         }
+    }
+
+    fn stage(&mut self, track: &Track) -> Stage {
+        let cover = self.big(track);
+        let blank = || {
+            // The colours its tile has in lists.
+            let hue = (track.id * 47).rem_euclid(360) as f32;
+            let colours = [(hue, 0.45, 0.42), ((hue + 50.0) % 360.0, 0.6, 0.2)];
+            let [from, to] = colours.map(|(h, s, l)| backdrop::from_hsl(h, s, l).0.map(f32::from));
+            RgbImage::from_fn(64, 64, |x, y| {
+                let part = (x + y) as f32 / 126.0;
+                image::Rgb(std::array::from_fn(|i| {
+                    (from[i] + (to[i] - from[i]) * part) as u8
+                }))
+            })
+        };
+        let scene = match &cover {
+            Some(cover) => stage::scene(cover),
+            None => stage::scene(&blank()),
+        };
+        Stage {
+            cover: cover.as_ref().map(to_buffer),
+            mist: to_buffer(&scene.mist),
+            cloud: to_rgba_buffer(&scene.cloud),
+            glow: to_rgba_buffer(&scene.glow),
+            accent: scene.accent,
+        }
+    }
+
+    /// The sharpest cover there is. Looks for a better one online if it isn't sharp.
+    fn big(&mut self, track: &Track) -> Option<RgbImage> {
+        let name = cache_name(track);
+        if let Some(big) = self.saved(&big_name(&name)).flatten() {
+            return Some(big);
+        }
+        let cover = self.cover(track)?;
+        let path = self
+            .drive(&track.volume)
+            .map(|drive| drive.join(&track.rel_path));
+        let own = path
+            .and_then(|path| tags::cover(&path))
+            .and_then(|bytes| decode(ImageReader::new(std::io::Cursor::new(bytes))))
+            .map(|picture| cropped(picture, BIG));
+        if let Some(own) = own {
+            // One chosen by hand counts more than the file's own.
+            if own.width() > cover.width() && look_alike(&own, &cover) {
+                return Some(own);
+            }
+        }
+        let tried = self.folder.join(big_name(&name)).exists();
+        if !tried && self.online.load(Ordering::Relaxed) {
+            let _ = self.missing.send(Wanted {
+                track: track.clone(),
+                sharper: true,
+            });
+        }
+        Some(cover)
     }
 
     fn paint(&mut self, job: BackdropJob) -> Backdrop {
@@ -300,7 +386,10 @@ impl Worker {
             }
         };
         if cover.is_none() && self.online.load(Ordering::Relaxed) && !self.looked_recently(&name) {
-            let _ = self.missing.send(track.clone());
+            let _ = self.missing.send(Wanted {
+                track: track.clone(),
+                sharper: false,
+            });
         }
         cover
     }
@@ -334,44 +423,86 @@ impl Worker {
     }
 }
 
+struct Wanted {
+    track: Track,
+    /// It has a cover, but a small one.
+    sharper: bool,
+}
+
 /// Looks up songs without a cover online, one at a time.
 struct Finder {
     folder: PathBuf,
     online: Arc<AtomicBool>,
-    inbox: Receiver<Track>,
+    inbox: Receiver<Wanted>,
 }
 
 impl Finder {
     fn run(self, done: impl Fn(Done)) {
         let mut client = None;
-        let mut queue: Vec<Track> = Vec::new();
+        let mut queue: Vec<Wanted> = Vec::new();
         loop {
             if queue.is_empty() {
-                let Ok(track) = self.inbox.recv() else {
+                let Ok(wanted) = self.inbox.recv() else {
                     return;
                 };
-                queue.push(track);
+                queue.push(wanted);
             }
             queue.extend(self.inbox.try_iter());
             // The newest is the one on screen.
-            let Some(track) = queue.pop() else {
+            let Some(wanted) = queue.pop() else {
                 continue;
             };
-            queue.retain(|other| other.id != track.id);
+            let same = |other: &Wanted| {
+                other.track.id == wanted.track.id && other.sharper == wanted.sharper
+            };
+            queue.retain(|other| !same(other));
             if !self.online.load(Ordering::Relaxed) {
                 queue.clear();
                 continue;
             }
-            match self.find(client.get_or_insert_with(online::Client::default), &track) {
+            let client = client.get_or_insert_with(online::Client::default);
+            let found = if wanted.sharper {
+                self.sharpen(client, &wanted.track)
+            } else {
+                self.find(client, &wanted.track)
+            };
+            match found {
                 Ok(found) if !found.is_empty() => done(Done::Found(found)),
                 Ok(_) => {}
                 Err(_) => {
                     // To the back, in case it is only this one that fails.
-                    queue.insert(0, track);
+                    queue.insert(0, wanted);
                     std::thread::sleep(RETRY_CONNECTION);
                 }
             }
         }
+    }
+
+    /// Gets a larger copy of a cover that is there already.
+    fn sharpen(&self, client: &mut online::Client, track: &Track) -> Result<Vec<Key>> {
+        let name = cache_name(track);
+        let big = self.folder.join(big_name(&name));
+        let (Some(artist), false) = (&track.artist, big.exists()) else {
+            return Ok(Vec::new());
+        };
+        let length = track
+            .duration_ms
+            .map(|ms| Duration::from_millis(ms.max(0) as u64));
+        let found = client.look_up(&track.title, artist, length)?;
+        let found = found
+            .cover
+            .and_then(|bytes| decode(ImageReader::new(std::io::Cursor::new(bytes))))
+            .map(|picture| cropped(picture, BIG));
+        let now = ImageReader::open(self.folder.join(&name))
+            .ok()
+            .and_then(decode);
+        let better = found.zip(now).filter(|(found, now)| {
+            // Anything else would swap the picture the user knows for another.
+            found.width() > now.width() && look_alike(found, now)
+        });
+        // An empty file remembers that there is nothing better.
+        save(&big, better.as_ref().map(|(found, _)| found))?;
+        Ok(better.map(|_| Key::Song(track.id)).into_iter().collect())
     }
 
     fn find(&self, client: &mut online::Client, track: &Track) -> Result<Vec<Key>> {
@@ -389,13 +520,12 @@ impl Finder {
             .duration_ms
             .map(|ms| Duration::from_millis(ms.max(0) as u64));
         let found = client.look_up(&track.title, artist, length)?;
-        let picture = |bytes: Option<Vec<u8>>| {
-            decode(ImageReader::new(std::io::Cursor::new(bytes?))).map(square)
-        };
+        let picture =
+            |bytes: Option<Vec<u8>>| decode(ImageReader::new(std::io::Cursor::new(bytes?)));
         let mut keys = Vec::new();
         match picture(found.cover) {
             Some(cover) => {
-                save(&self.folder.join(&name), Some(&cover))?;
+                save_both(&self.folder, &name, cover)?;
                 keys.push(Key::Song(track.id));
             }
             None => {
@@ -407,7 +537,7 @@ impl Finder {
                 std::fs::write(self.folder.join(miss_name(&name)), extent)?;
             }
         }
-        if let Some(face) = picture(found.artist_picture) {
+        if let Some(face) = picture(found.artist_picture).map(square) {
             let artist = online::lead(artist);
             let file = self.folder.join(artist_file(artist));
             if !file.exists() {
@@ -422,7 +552,29 @@ impl Finder {
 /// Uses a picture from disk as a song's cover. The song itself is not changed.
 pub fn choose(folder: &Path, track: &Track, picture: &Path) -> Result<()> {
     let picture = decode(ImageReader::open(picture)?).context("that is not a picture")?;
-    save(&folder.join(cache_name(track)), Some(&square(picture)))
+    save_both(folder, &cache_name(track), picture)
+}
+
+/// Saves a cover, and a sharper copy for the cover screen if it is large enough.
+fn save_both(folder: &Path, name: &str, picture: RgbImage) -> Result<()> {
+    let big = cropped(picture, BIG);
+    save(
+        &folder.join(big_name(name)),
+        Some(&big).filter(|big| big.width() > LARGE),
+    )?;
+    save(&folder.join(name), Some(&square(big)))
+}
+
+/// Whether two pictures show the same thing, whatever their sizes.
+fn look_alike(a: &RgbImage, b: &RgbImage) -> bool {
+    let [a, b] = [a, b].map(|p| image::imageops::resize(p, 16, 16, FilterType::Triangle));
+    let apart: u32 = a
+        .as_raw()
+        .iter()
+        .zip(b.as_raw())
+        .map(|(a, b)| a.abs_diff(*b) as u32)
+        .sum();
+    apart / (a.as_raw().len() as u32) < 14
 }
 
 /// Writes a cover, or an empty file to remember that there is none.
@@ -487,6 +639,10 @@ fn to_buffer(picture: &RgbImage) -> SharedPixelBuffer<Rgb8Pixel> {
     SharedPixelBuffer::clone_from_slice(picture.as_raw(), picture.width(), picture.height())
 }
 
+pub fn to_rgba_buffer(picture: &image::RgbaImage) -> SharedPixelBuffer<Rgba8Pixel> {
+    SharedPixelBuffer::clone_from_slice(picture.as_raw(), picture.width(), picture.height())
+}
+
 /// Names a cover after its song's file and modification time, so new tags get a new cover.
 fn cache_name(track: &Track) -> String {
     let mtime = track.mtime.to_le_bytes();
@@ -496,6 +652,10 @@ fn cache_name(track: &Track) -> String {
 
 fn artist_file(name: &str) -> String {
     format!("artist-{:016x}.jpg", hash(name.to_lowercase().as_bytes()))
+}
+
+fn big_name(name: &str) -> String {
+    name.replace(".jpg", "-big.jpg")
 }
 
 /// Marks a cover that was looked for online and not found.
@@ -569,9 +729,22 @@ mod tests {
             saved(&cache_name(&angel)).unwrap().dimensions(),
             (LARGE, LARGE)
         );
+        // The picture was 500 by 400, so there is a sharper copy of it too.
+        assert_eq!(saved(&big_name(&cache_name(&angel))).unwrap().width(), 400);
         assert!(saved(&artist_file("WifiSkeleton")).is_some());
         // Nothing left to do for it.
         assert!(finder.find(&mut client, &angel)?.is_empty());
+
+        // Covers from before there were sharper copies get one, unless it shows something else.
+        let big = folder.path().join(big_name(&cache_name(&angel)));
+        std::fs::remove_file(&big)?;
+        assert_eq!(finder.sharpen(&mut client, &angel)?, [Key::Song(5)]);
+        assert!(finder.sharpen(&mut client, &angel)?.is_empty());
+        std::fs::remove_file(&big)?;
+        let other = RgbImage::from_pixel(360, 360, image::Rgb([20; 3]));
+        save(&folder.path().join(cache_name(&angel)), Some(&other))?;
+        assert!(finder.sharpen(&mut client, &angel)?.is_empty());
+        assert_eq!(std::fs::metadata(&big)?.len(), 0);
 
         let unknown = track("unknown", "wifiskeleton");
         assert!(finder.find(&mut client, &unknown)?.is_empty());

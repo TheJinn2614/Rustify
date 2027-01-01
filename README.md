@@ -25,6 +25,13 @@ Installing copies the app to `%LOCALAPPDATA%\Programs\Rustify`. Run the same com
 
 Media keys work from anywhere. In the app: `space` play or pause, left/right seek, `ctrl`+left/right previous or next, `ctrl`+`F` search.
 
+Every list can be searched with the magnifying glass next to Shuffle or Ctrl+F, and sorted with the
+button before it. Ctrl+K searches the whole library.
+
+The two buttons left of the queue button open the cover screen and the lyrics (which are still to
+come) over the whole window. F or F11 makes it full screen, Esc closes it, and the controls fade
+away when the mouse rests. A switch in the settings keeps its background still.
+
 There is also a command line version:
 
 ```powershell

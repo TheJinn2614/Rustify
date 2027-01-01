@@ -1,0 +1,276 @@
+import { Theme } from "theme.slint";
+import { App, StageArt, StageMode } from "state.slint";
+import { Cover, IconButton } from "widgets.slint";
+import { PlayerBar } from "shell.slint";
+
+/// The colours of a cover, slowly turning and drifting through each other.
+component Mist inherits Rectangle {
+    in property <StageArt> art;
+    private property <float> time: App.stage-time;
+    /// Just large enough to cover every corner however it is turned.
+    private property <length> reach: sqrt((root.width / 1px) * (root.width / 1px) + (root.height / 1px) * (root.height / 1px)) * 1px;
+
+    visible: self.opacity > 0;
+
+    Image {
+        property <length> side: root.reach * 1.14;
+        x: (root.width - self.side) / 2 + root.width * 0.05 * sin(root.time * 7deg);
+        y: (root.height - self.side) / 2 + root.height * 0.05 * cos(root.time * 5deg);
+        width: self.side;
+        height: self.side;
+        source: root.art.mist;
+        image-fit: fill;
+        transform-rotation: root.time * 1.7deg;
+    }
+    Image {
+        property <length> side: root.reach * 0.78;
+        x: root.width * (0.24 + 0.17 * sin(root.time * 9deg)) - self.side / 2;
+        y: root.height * (0.28 + 0.2 * cos(root.time * 11deg)) - self.side / 2;
+        width: self.side;
+        height: self.side;
+        source: root.art.cloud;
+        image-fit: fill;
+        opacity: 0.85;
+        transform-rotation: root.time * -2.6deg;
+    }
+    Image {
+        property <length> side: root.reach * 0.7;
+        x: root.width * (0.8 + 0.15 * cos(root.time * 8deg)) - self.side / 2;
+        y: root.height * (0.76 + 0.2 * sin(root.time * 10deg)) - self.side / 2;
+        width: self.side;
+        height: self.side;
+        source: root.art.cloud;
+        image-fit: fill;
+        opacity: 0.8;
+        transform-rotation: 140deg + root.time * 3.1deg;
+    }
+}
+
+/// A cover with its own light behind it.
+component Art inherits Rectangle {
+    in property <StageArt> art;
+    visible: self.opacity > 0 && root.art.mist.width > 0;
+
+    Image {
+        property <float> swell: 2.3 * (1 + 0.06 * App.stage-pulse);
+        width: root.width * self.swell;
+        height: root.height * self.swell;
+        source: root.art.glow;
+        image-fit: fill;
+        opacity: min(1, 0.62 + 0.6 * App.stage-pulse);
+    }
+    Cover {
+        source: root.art.cover;
+        seed: root.art.seed;
+        border-radius: root.width * 0.045;
+    }
+}
+
+/// Specks of light that float up through the picture.
+component Motes inherits Rectangle {
+    in property <brush> tint;
+    private property <float> time: App.stage-time;
+    for i in 22: Rectangle {
+        // Numbers that look random but stay the same for each speck.
+        property <float> a: mod(i * 0.618034 + 0.13, 1);
+        property <float> b: mod(i * 0.754878 + 0.41, 1);
+        property <float> c: mod(i * 0.569840 + 0.77, 1);
+        property <float> way: mod(self.b + root.time * (0.006 + 0.011 * self.c), 1);
+        width: 2px + 6px * self.c * self.c;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.width * self.a + root.width * 0.03 * sin(root.time * (9deg + 12deg * self.b) + self.c * 360deg);
+        y: root.height * (1.03 - 1.06 * self.way);
+        background: mod(i, 3) == 0 ? white : root.tint;
+        opacity: sin(self.way * 180deg) * (0.2 + 0.45 * (0.5 + 0.5 * sin(root.time * (21deg + 30deg * self.a) + self.b * 360deg)));
+    }
+}
+
+component RoundButton inherits IconButton {
+    filled: true;
+}
+
+export component Stage inherits Rectangle {
+    private property <bool> asleep: App.stage-asleep;
+    /// From 0 with the cover in the middle to 1 with lyrics next to it.
+    private property <float> aside: App.stage == StageMode.lyrics || (App.stage == StageMode.off && self.was-lyrics) ? 1 : 0;
+    private property <bool> was-lyrics;
+    property <StageMode> mode: App.stage;
+    changed mode => { if self.mode != StageMode.off { self.was-lyrics = self.mode == StageMode.lyrics; } }
+    init => { self.was-lyrics = App.stage == StageMode.lyrics; }
+    /// From 0 to 1 as the controls fade away.
+    private property <float> rest: root.asleep ? 1 : 0;
+    private property <float> breath: App.playing ? 1 : 0.93;
+    private property <float> second: App.stage-shows-b ? 1 : 0;
+    /// The song's own colour.
+    private property <color> tint: App.stage-shows-b ? App.stage-b.accent : App.stage-a.accent;
+    animate tint { duration: Theme.slow * 1.8; easing: ease-in-out; }
+    animate aside { duration: Theme.slow; easing: cubic-bezier(0.3, 0, 0.1, 1); }
+    animate rest { duration: Theme.slow * 1.3; easing: ease-in-out; }
+    animate breath { duration: Theme.slow * 0.8; easing: cubic-bezier(0.3, 0, 0.1, 1); }
+    animate second { duration: Theme.slow * 1.8; easing: ease-in-out; }
+
+    /// Above the player bar, or the whole window once it is gone.
+    private property <length> room: root.height - 108px * (1 - root.rest);
+    private property <length> full-side: min(root.width * 0.5, root.height * (0.53 + 0.06 * root.rest));
+    private property <length> small-side: min(root.width * 0.34, root.height * 0.46);
+    private property <length> side: root.full-side + (root.small-side - root.full-side) * root.aside;
+    private property <length> centre: root.width * (0.5 - 0.235 * root.aside);
+    private property <length> title-size: clamp(root.side * 0.082, 19px, 46px);
+    private property <length> names: root.title-size * 2.9;
+    private property <length> top: (root.room - root.side - root.names) / 2;
+
+    background: #08080c;
+    clip: true;
+
+    Mist { width: 100%; height: 100%; art: App.stage-a; opacity: root.second < 1 ? 1 : 0; }
+    Mist { width: 100%; height: 100%; art: App.stage-b; opacity: root.second; }
+
+    // Darker towards the edges, so the eye rests on the middle.
+    Rectangle { background: @radial-gradient(circle, #00000000 0%, #0000001c 55%, #00000070 100%); }
+    Rectangle { y: parent.height * 0.55; height: parent.height * 0.45; background: @linear-gradient(180deg, #00000000 0%, #00000066 100%); }
+
+    // The sound, along the bottom.
+    if App.visualizer: Rectangle {
+        y: root.height - self.height;
+        height: root.height * 0.19;
+        // It would only peek out from behind the player bar.
+        opacity: 0.85 * root.rest;
+        visible: root.rest > 0;
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 100;
+            fit: fill;
+            commands: App.stage-wave;
+            stroke: root.tint.with-alpha(0.55);
+            stroke-width: 1.5px;
+            fill: @linear-gradient(180deg, root.tint.with-alpha(0.42) 0%, root.tint.with-alpha(0) 100%);
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 100;
+            fit: fill;
+            commands: App.stage-wave-low;
+            fill: @linear-gradient(180deg, #ffffff38 0%, #ffffff00 100%);
+        }
+    }
+
+    if App.stage-motion: Motes { width: 100%; height: 100%; tint: root.tint; }
+
+    Image { width: 100%; height: 100%; source: App.stage-grain; horizontal-tiling: repeat; vertical-tiling: repeat; }
+
+    // Wakes the controls, and hides the mouse along with them.
+    TouchArea {
+        mouse-cursor: root.asleep ? MouseCursor.none : MouseCursor.default;
+        moved => { App.stir-stage(); }
+        changed mouse-x => { App.stir-stage(); }
+        double-clicked => { App.toggle-fullscreen(); }
+    }
+
+    Rectangle {
+        x: root.centre - self.width / 2;
+        y: root.top + (root.side - self.height) / 2;
+        width: root.side * root.breath;
+        height: self.width;
+
+        Art { width: 100%; height: 100%; art: App.stage-a; opacity: root.second < 1 ? 1 : 0; }
+        Art { width: 100%; height: 100%; art: App.stage-b; opacity: root.second; }
+
+        // Light falling on glass.
+        Rectangle {
+            visible: App.stage-a.mist.width > 0 || App.stage-b.mist.width > 0;
+            border-radius: parent.width * 0.045;
+            border-width: 1px;
+            border-color: @linear-gradient(160deg, #ffffff66 0%, #ffffff12 40%, #ffffff26 100%);
+            background: @linear-gradient(118deg, #ffffff2a 0%, #ffffff10 22%, #ffffff00 46%, #ffffff00 100%);
+        }
+    }
+
+    Rectangle {
+        property <length> shown-width: root.side + root.width * 0.16 * (1 - root.aside);
+        x: root.centre - self.shown-width / 2;
+        y: root.top + root.side + root.title-size * 0.75;
+        width: self.shown-width;
+        height: root.title-size * 2.3;
+        opacity: App.stage-text ? 1 : 0;
+        animate opacity { duration: Theme.quick * 1.8; easing: ease-in-out; }
+        Text {
+            y: 0;
+            width: 100%;
+            text: App.stage-title;
+            color: white;
+            font-family: Theme.display-font;
+            font-size: root.title-size;
+            font-weight: 700;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            y: root.title-size * 1.35;
+            width: 100%;
+            text: App.stage-artist;
+            color: #ffffffb0;
+            font-family: Theme.font;
+            font-size: max(13px, root.title-size * 0.52);
+            font-weight: 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if root.aside > 0: Rectangle {
+        x: root.width * 0.52;
+        width: root.width * 0.42;
+        height: root.room;
+        opacity: max(0, root.aside * 2 - 1);
+        VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+            Text {
+                text: "No lyrics yet";
+                color: #ffffffe0;
+                font-family: Theme.display-font;
+                font-size: clamp(root.height * 0.05, 26px, 54px);
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "They'll show up here, in time with the song.";
+                color: #ffffff80;
+                font-family: Theme.font;
+                font-size: clamp(root.height * 0.022, 14px, 22px);
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        x: root.width - self.width - 18px;
+        y: 16px - 30px * root.rest;
+        width: self.preferred-width;
+        height: 36px;
+        spacing: 8px;
+        opacity: 1 - root.rest;
+        visible: root.rest < 1;
+        RoundButton {
+            icon: App.stage-fullscreen ? @image-url("icons/minimize.svg") : @image-url("icons/maximize.svg");
+            icon-size: 16px;
+            label: App.stage-fullscreen ? "Leave full screen" : "Full screen";
+            clicked => { App.toggle-fullscreen(); }
+        }
+        RoundButton { icon: @image-url("icons/chevron-down.svg"); label: "Close"; clicked => { App.toggle-stage(App.stage); } }
+    }
+
+    PlayerBar {
+        x: 12px;
+        y: root.height - self.height - 12px + 40px * root.rest;
+        width: root.width - 24px;
+        background: #0000004a;
+        opacity: 1 - root.rest;
+        visible: root.rest < 1;
+    }
+}

@@ -514,6 +514,9 @@ impl App {
 
     /// Updates which results are in the library or on their way.
     pub(super) fn show_online_marks(&self) {
+        if self.online.hits.is_empty() {
+            return;
+        }
         let rows = self.online.hits.iter().map(|hit| self.row_of(hit));
         self.online.results.set(rows.collect());
     }
@@ -670,7 +673,10 @@ impl App {
             }
             ours
         } else {
-            self.show_import();
+            // Progress comes many times a second, and the list may be long.
+            if self.section() == "import" {
+                self.show_import();
+            }
             false
         };
         self.show_downloads();

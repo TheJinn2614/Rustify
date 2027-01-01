@@ -17,6 +17,7 @@ pub mod queue;
 pub mod remux;
 pub mod scanner;
 pub mod settings;
+pub mod stage;
 pub mod tags;
 pub mod terminal;
 pub mod theme;

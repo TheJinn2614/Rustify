@@ -143,7 +143,7 @@ fn to_hsl(rgb: [u8; 3]) -> (f32, f32, f32) {
     (sector * 60.0, saturation.min(1.0), lightness)
 }
 
-fn from_hsl(hue: f32, saturation: f32, lightness: f32) -> Rgb {
+pub fn from_hsl(hue: f32, saturation: f32, lightness: f32) -> Rgb {
     let spread = saturation * lightness.min(1.0 - lightness);
     Rgb([0.0, 8.0, 4.0].map(|offset| {
         let k = (offset + hue / 30.0).rem_euclid(12.0);

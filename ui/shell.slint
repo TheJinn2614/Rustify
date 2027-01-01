@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { App, Card, MenuEntry, Page, RepeatMode, Side } from "state.slint";
+import { App, Card, MenuEntry, Page, RepeatMode, Side, StageMode } from "state.slint";
 import { Glass, Label, Icon, IconButton, Cover, Bar, NowPlaying, PillButton, MenuTouch } from "widgets.slint";
 
 component NavItem inherits Rectangle {
@@ -558,7 +558,22 @@ export component PlayerBar inherits Glass {
             spacing: 4px;
             VerticalLayout {
                 alignment: center;
-                IconButton { icon: @image-url("icons/list-music.svg"); active: App.queue-open; label: "Queue"; clicked => { App.toggle-queue(); } }
+                IconButton { icon: @image-url("icons/square-play.svg"); active: App.stage == StageMode.cover; enabled: App.has-track; label: "Cover screen"; clicked => { App.toggle-stage(StageMode.cover); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton { icon: @image-url("icons/mic-vocal.svg"); active: App.stage == StageMode.lyrics; enabled: App.has-track; label: "Lyrics"; clicked => { App.toggle-stage(StageMode.lyrics); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton { icon: @image-url("icons/list-music.svg"); active: App.queue-open && App.stage == StageMode.off; label: "Queue"; clicked => {
+                    if App.stage == StageMode.off {
+                        App.toggle-queue();
+                    } else {
+                        App.toggle-stage(App.stage);
+                        if !App.queue-open { App.toggle-queue(); }
+                    }
+                } }
             }
             VerticalLayout {
                 alignment: center;
@@ -568,7 +583,7 @@ export component PlayerBar inherits Glass {
                     clicked => { App.toggle-mute(); }
                 }
             }
-            if root.roomy: VerticalLayout {
+            if root.width > 860px: VerticalLayout {
                 alignment: center;
                 width: min(104px, root.width * 0.12);
                 Bar { label: "Volume"; value: App.volume; moved(value) => { App.set-volume(value); } }

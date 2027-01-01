@@ -4,6 +4,7 @@ mod catalogue;
 mod import;
 mod models;
 mod online;
+mod stage;
 mod visualizer;
 
 use std::cell::RefCell;
@@ -20,13 +21,14 @@ use crate::covers::{self, Backdrop, BackdropJob, Covers, Done, Key, Size, Source
 use crate::db::{Library, Track};
 use crate::media::{MediaControls, Request};
 use crate::player::{Command, Player, Repeat, State};
-use crate::settings::{Background, Settings, Side};
+use crate::settings::{Background, Settings, Side, Sort};
 use crate::theme::{self, Look, Rgb, Theme};
 use crate::{clock, data_dir, memory, scanner, volume, window};
 use catalogue::{artist_name, summary, Catalogue};
 use import::Importer;
 use models::{CardItem, CardModel, CoverStore, SongModel};
 use online::Online;
+use stage::StageView;
 use visualizer::Visualizer;
 
 // The interface code Slint generates.
@@ -37,6 +39,10 @@ mod ui {
 
 /// A song counts as played after this long.
 const PLAYED_AFTER: Duration = Duration::from_secs(20);
+/// Longer than any fade between two pictures.
+const FADED_OUT: Duration = Duration::from_secs(2);
+/// How long after something big the RAM it used is given back.
+const CALM: Duration = Duration::from_secs(6);
 const TOAST_TIME: Duration = Duration::from_secs(4);
 
 thread_local! {
@@ -135,6 +141,10 @@ struct App {
     song_accent: Option<Rgb>,
     title_bar: Rgb,
     fade_backdrop: bool,
+    /// Lets go of the background that faded out.
+    backdrop_timer: Timer,
+    tidy_timer: Timer,
+    was_visible: bool,
 
     library: Library,
     catalogue: Catalogue,
@@ -146,6 +156,7 @@ struct App {
 
     online: Online,
     importer: Importer,
+    stage: StageView,
 
     songs: Rc<SongModel>,
     queue: Rc<SongModel>,
@@ -211,6 +222,9 @@ impl App {
             song_accent: None,
             title_bar: Rgb::default(),
             fade_backdrop: false,
+            backdrop_timer: Timer::default(),
+            tidy_timer: Timer::default(),
+            was_visible: true,
             songs: Rc::new(SongModel::new(covers.clone(), true)),
             queue: Rc::new(SongModel::new(covers.clone(), false)),
             side_cards: cards(Size::Small),
@@ -233,6 +247,7 @@ impl App {
             slow_timer: Timer::default(),
             save_timer: Timer::default(),
             toast_timer: Timer::default(),
+            stage: StageView::new(),
             importer: Importer::new(online.import_rows()),
             online,
             ui,
@@ -263,6 +278,7 @@ impl App {
         state.set_volume(self.settings.volume as f32 / 100.0);
         state.set_visualizer(self.settings.visualizer);
         state.set_close_to_tray(self.settings.close_to_tray);
+        state.set_stage_motion(self.settings.stage_motion);
         state.set_find_covers(self.settings.find_covers);
         state.set_sidebar_open(self.settings.sidebar_open);
         state.set_sidebar_width(self.settings.sidebar_width.clamp(220.0, 420.0));
@@ -296,6 +312,7 @@ impl App {
         if !self.library.roots().unwrap_or_default().is_empty() {
             self.scan(None, true);
         }
+        self.tidy_soon();
     }
 
     /// Wires up everything the interface can ask for.
@@ -328,6 +345,20 @@ impl App {
             on_retry_failed() => |app| app.retry_failed();
             on_clear_finished() => |app| app.clear_finished();
             on_play_song(track) => |app, track: i32| app.play_song(track as i64);
+            on_toggle_stage(mode) => |app, mode: ui::StageMode| app.toggle_stage(mode);
+            on_close_stage() => |app| {
+                if app.state().get_stage_fullscreen() {
+                    app.set_fullscreen(false);
+                } else {
+                    app.close_stage();
+                }
+            };
+            on_stir_stage() => |app| app.stir_stage();
+            on_toggle_fullscreen() => |app| app.toggle_fullscreen();
+            on_narrow_list() => |app| {
+                let section = app.section().to_string();
+                app.show_list(&section);
+            };
             on_open_import() => |app| app.open_import();
             on_begin_import() => |app| app.begin_import();
             on_close_import() => |app| app.close_import();
@@ -489,9 +520,11 @@ impl App {
                 let (visualizer, tray, find_covers) =
                     (state.get_visualizer(), state.get_close_to_tray(), state.get_find_covers());
                 let (open, width) = (state.get_sidebar_open(), state.get_sidebar_width());
+                let stage_motion = state.get_stage_motion();
                 let animations = app.ui.global::<ui::Theme>().get_animations();
                 app.settings.visualizer = visualizer;
                 app.settings.close_to_tray = tray;
+                app.settings.stage_motion = stage_motion;
                 if app.settings.find_covers != find_covers {
                     app.settings.find_covers = find_covers;
                     app.covers.worker().allow_online(find_covers);
@@ -562,6 +595,8 @@ impl App {
             _ => ui::Page::Tracks,
         };
         self.songs.select_none();
+        self.state().set_list_query("".into());
+        self.state().set_list_search_open(false);
         // Coming back to online results, which stay until the next search.
         if section == "search" && self.state().get_query().is_empty() {
             self.state().set_query(self.online.asked.as_str().into());
@@ -623,11 +658,16 @@ impl App {
     }
 
     fn show_list(&mut self, section: &str) {
-        let indexes = if section == "search" {
+        let all = if section == "search" {
             self.catalogue.search(&self.state().get_query())
         } else {
             self.catalogue.tracks_for(section)
         };
+        let mut indexes = all.clone();
+        let query = self.state().get_list_query();
+        self.catalogue.narrow(&mut indexes, &query);
+        let sort = self.settings.sorts.get(section).copied();
+        self.catalogue.sort(&mut indexes, sort.unwrap_or_default());
         let tracks = self.catalogue.tracks();
         let (title, icon) = self.title_of(section);
         self.list_card = matches!(icon, "artist" | "album" | "playlist").then(|| CardItem {
@@ -636,12 +676,17 @@ impl App {
             subtitle: String::new(),
             seed: seed(section),
             artist: (icon == "artist").then(|| title.clone()),
-            songs: indexes.iter().take(12).copied().collect(),
+            songs: all.iter().take(12).copied().collect(),
         });
 
         let state = self.state();
         state.set_list_title(title.as_str().into());
-        state.set_list_subtitle(summary(indexes.iter().map(|&i| &tracks[i])).into());
+        state.set_list_subtitle(if query.trim().is_empty() {
+            summary(indexes.iter().map(|&i| &tracks[i])).into()
+        } else {
+            format!("{} of {} songs", indexes.len(), all.len()).into()
+        });
+        state.set_list_sort(sort_name(sort.unwrap_or_default()).into());
         state.set_list_seed(seed(section));
         state.set_list_icon(self.icon(icon));
         state.set_list_is_playlist(icon == "playlist");
@@ -880,6 +925,10 @@ impl App {
     // ---- Right-click menu ----
 
     fn open_menu(&mut self, target: &str, x: f32, y: f32) {
+        if target == "sort" {
+            self.open_sort_menu(x, y);
+            return;
+        }
         let tracks = self.catalogue.tracks();
         let row: Option<usize> = target.strip_prefix("row:").and_then(|row| row.parse().ok());
         let queue_index = target.strip_prefix("queue:").and_then(|i| i.parse().ok());
@@ -1008,6 +1057,50 @@ impl App {
         });
     }
 
+    fn open_sort_menu(&mut self, x: f32, y: f32) {
+        let now = self.settings.sorts.get(self.section()).copied();
+        let now = now.unwrap_or_default();
+        let icons = self.ui.global::<ui::Icons>();
+        let entries: Vec<ui::MenuEntry> = SORTS
+            .iter()
+            .map(|&(sort, id, key)| ui::MenuEntry {
+                id: id.into(),
+                text: sort_name(sort).into(),
+                key: key.into(),
+                icon: if sort == now {
+                    icons.get_check()
+                } else {
+                    Image::default()
+                },
+                divided: false,
+                opens_playlists: false,
+            })
+            .collect();
+        let state = self.state();
+        state.set_menu(ModelRc::new(VecModel::from(entries.clone())));
+        state.set_menu_x(x);
+        state.set_menu_y(y);
+        state.set_menu_open(true);
+        self.menu = Some(Menu {
+            target: "sort".into(),
+            row: None,
+            queue_index: None,
+            songs: Vec::new(),
+            entries,
+        });
+    }
+
+    fn sort_list(&mut self, sort: Sort) {
+        let section = self.section().to_string();
+        if sort == Sort::Own {
+            self.settings.sorts.remove(&section);
+        } else {
+            self.settings.sorts.insert(section.clone(), sort);
+        }
+        self.show_list(&section);
+        self.save_soon();
+    }
+
     fn close_menu(&mut self) {
         self.state().set_menu_open(false);
         self.menu = None;
@@ -1035,6 +1128,10 @@ impl App {
             return;
         };
         self.state().set_menu_open(false);
+        if let Some((sort, ..)) = SORTS.iter().find(|(_, other, _)| *other == id) {
+            self.sort_list(*sort);
+            return;
+        }
         let song = menu.songs.first().copied().unwrap_or_default();
         if let Some(playlist) = playlist_id(id) {
             self.add_to_playlist(playlist, &menu.songs);
@@ -1334,6 +1431,7 @@ impl App {
             self.counted = false;
             self.show_current();
             self.show_cover();
+            self.dress_stage();
             self.show_media_song();
             self.paint(true);
             self.settings.last_track = self.current.as_ref().map(|track| track.id);
@@ -1418,17 +1516,24 @@ impl App {
         });
 
         let visible = self.ui.window().is_visible() && !self.ui.window().is_minimized();
+        if self.was_visible && !visible {
+            self.tidy_soon();
+        }
+        self.was_visible = visible;
         let dancing = playing || !self.visualizer.is_still();
         let ring = self.settings.visualizer && self.settings.animations;
         let ring = ring && visible && dancing && self.section() == "home";
+        let ring = ring && !self.stage_is_open();
         run_while(ring, &self.visualizer_timer, 33, |app| {
             let playing = app.state().get_playing();
-            app.visualizer
-                .update(playing.then(|| app.player.tap().read()));
+            let samples = playing.then(|| app.player.tap().read());
+            app.visualizer.update(samples, 0.033, true);
             if !playing {
                 app.update_timers();
             }
         });
+
+        self.update_stage_timers(visible, playing);
 
         let slow = self.section() == "settings" || self.theme_changed.is_some();
         run_while(slow && visible, &self.slow_timer, 1000, |app| {
@@ -1461,6 +1566,7 @@ impl App {
                 for key in keys {
                     self.covers.forget_one(&key);
                     self.show_covers_of(&key);
+                    self.redress_stage(&key);
                     let current = self.current.as_ref().map(|track| Key::Song(track.id));
                     if current == Some(key) {
                         self.show_media_song();
@@ -1469,6 +1575,7 @@ impl App {
                 }
             }
             Done::Backdrop(backdrop) => self.show_backdrop(backdrop),
+            Done::Stage(song, art) => self.stage_arrived(song, *art),
         }
     }
 
@@ -1541,11 +1648,34 @@ impl App {
         if self.fade_backdrop {
             state.set_backdrop_shows_b(!shows_b);
             self.fade_backdrop = false;
+            self.backdrop_timer
+                .start(TimerMode::SingleShot, FADED_OUT, || {
+                    with_app(App::drop_old_backdrop)
+                });
         }
         self.song_accent = backdrop.accent;
         self.title_bar = backdrop.top;
         self.show_accent();
         self.colour_title_bar();
+    }
+
+    fn drop_old_backdrop(&mut self) {
+        let state = self.state();
+        if state.get_backdrop_shows_b() {
+            state.set_backdrop_a(Image::default());
+        } else {
+            state.set_backdrop_b(Image::default());
+        }
+    }
+
+    /// Gives unused RAM back once things have calmed down.
+    fn tidy_soon(&self) {
+        self.tidy_timer.start(TimerMode::SingleShot, CALM, || {
+            with_app(|app| {
+                app.library.tidy();
+                memory::tidy();
+            })
+        });
     }
 
     fn paint(&mut self, fade: bool) {
@@ -1855,6 +1985,7 @@ impl App {
 
     /// Picks up songs that were added, changed or removed.
     fn reload_library(&mut self) {
+        self.tidy_soon();
         match Catalogue::load(&self.library) {
             Ok(catalogue) => self.catalogue = catalogue,
             Err(error) => self.toast(&format!("Could not read the library: {error:#}")),
@@ -1915,6 +2046,25 @@ impl App {
             left => std::fs::write(downloads, serde_json::to_string(&left).unwrap_or_default()),
         };
         self.save_import();
+    }
+}
+
+/// Each order with its menu entry's ID and key.
+const SORTS: [(Sort, &str, &str); 5] = [
+    (Sort::Own, "sort:own", "O"),
+    (Sort::Title, "sort:title", "T"),
+    (Sort::Artist, "sort:artist", "A"),
+    (Sort::Newest, "sort:newest", "N"),
+    (Sort::Length, "sort:length", "L"),
+];
+
+fn sort_name(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Own => "Original order",
+        Sort::Title => "Title",
+        Sort::Artist => "Artist",
+        Sort::Newest => "Newest first",
+        Sort::Length => "Length",
     }
 }
 

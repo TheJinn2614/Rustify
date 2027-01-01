@@ -74,7 +74,8 @@ export component IconButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
 
-    Tooltip { text: @markdown("\{root.label}"); }
+    // Gone with the controls on the cover screen, or it would stay there on its own.
+    if !App.stage-asleep: Tooltip { text: @markdown("\{root.label}"); }
 }
 
 export component PillButton inherits Rectangle {

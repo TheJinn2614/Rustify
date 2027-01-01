@@ -1,7 +1,19 @@
+use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
 };
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+/// Gives Windows back the RAM that isn't in use, such as what only starting up needed. Anything
+/// that is needed after all comes straight back.
+pub fn tidy() {
+    unsafe {
+        if let Ok(heap) = GetProcessHeap() {
+            HeapCompact(heap, HEAP_FLAGS(0));
+        }
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
 
 /// Bytes of RAM this process uses, as Task Manager counts it.
 pub fn used() -> Option<usize> {
