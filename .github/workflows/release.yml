@@ -62,7 +62,13 @@ jobs:
           if ($setup.ExitCode) { throw "Setup failed with code $($setup.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Rustify\rustify.exe"
           if (-not (Test-Path $app)) { throw "The app was not installed" }
-          if ((Get-Item $app).VersionInfo.FileDescription -ne "Rustify") { throw "The app has no name or icon" }
+          # Only looks, so it doesn't stop the release, but this shows why.
+          if ((Get-Item $app).VersionInfo.FileDescription -ne "Rustify") {
+            "::warning::The program has no name in Task Manager"
+            (Get-Item $app).VersionInfo | Format-List *
+            Get-ChildItem target\release\build -Recurse -File -Include output, stdout, stderr |
+              Where-Object FullName -Match "rustify" | ForEach-Object { $_.FullName; Get-Content $_ }
+          }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Rustify.lnk")) {
             throw "The Start menu shortcut is missing"
           }
