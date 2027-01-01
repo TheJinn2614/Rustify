@@ -8,8 +8,10 @@ import { App, Page, Icons } from "state.slint";
 import { IconButton, Label, Glass } from "widgets.slint";
 import { Sidebar, SearchBox, PlayerBar, DialogLayer, MenuLayer } from "shell.slint";
 import { QueuePanel } from "queue.slint";
+import { DownloadsPanel, DownloadsButton } from "online.slint";
 import { HomePage } from "home.slint";
-import { TracksPage, SearchPage } from "songs.slint";
+import { TracksPage } from "songs.slint";
+import { SearchPage } from "search.slint";
 import { SettingsPage } from "settings.slint";
 
 export { App, Theme, Icons }
@@ -70,7 +72,7 @@ export component MainWindow inherits Window {
                 private property <length> queue-width: min(330px, self.width * 0.6);
                 /// Without room beside the songs, the queue goes on top of them.
                 private property <bool> beside: self.width - self.queue-width >= 500px;
-                private property <length> shown: App.queue-open ? self.queue-width + 14px : 0px;
+                private property <length> shown: App.queue-open || App.downloads-open ? self.queue-width + 14px : 0px;
                 private property <length> free: self.width - (self.beside ? self.shown : 0px);
                 animate shown { duration: Theme.quick * 1.6; easing: ease-out; }
                 horizontal-stretch: 1;
@@ -90,6 +92,7 @@ export component MainWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; }
                         search := SearchBox { horizontal-stretch: 20; min-width: 160px; max-width: 480px; left => { keys.focus(); } }
                         Rectangle { horizontal-stretch: 1; }
+                        DownloadsButton { y: 3px; }
                         IconButton { y: 3px; icon: @image-url("icons/sliders-horizontal.svg"); filled: true; active: App.page == Page.settings; label: "Themes & settings"; clicked => { App.open("settings"); } }
                     }
                     Rectangle {
@@ -102,7 +105,14 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if area.shown > 0px: QueuePanel {
+                if area.shown > 0px && App.side-is-downloads: DownloadsPanel {
+                    floating: !area.beside;
+                    x: parent.width - area.shown + 14px;
+                    y: 0;
+                    width: area.queue-width;
+                    height: parent.height - 84px - 14px;
+                }
+                if area.shown > 0px && !App.side-is-downloads: QueuePanel {
                     floating: !area.beside;
                     x: parent.width - area.shown + 14px;
                     y: 0;

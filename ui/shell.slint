@@ -405,7 +405,7 @@ export component SearchBox inherits Rectangle {
         spacing: 11px;
         VerticalLayout { alignment: center; Icon { source: @image-url("icons/search.svg"); size: 17px; tint: Theme.muted; } }
         Rectangle {
-            if App.query == "": Label { x: 0; text: "Search songs, artists and albums"; color: Theme.muted; }
+            if App.query == "": Label { x: 0; text: "Search, or paste a SoundCloud or YouTube link"; color: Theme.muted; }
             input := TextInput {
                 text <=> App.query;
                 color: Theme.text;
@@ -415,6 +415,7 @@ export component SearchBox inherits Rectangle {
                 selection-background-color: Theme.accent;
                 selection-foreground-color: Theme.on-accent;
                 edited => { App.search(self.text); }
+                accepted => { App.search-online(); }
                 key-pressed(event) => {
                     if event.text == Key.Escape {
                         root.left();
@@ -541,7 +542,7 @@ export component PlayerBar inherits Glass {
             spacing: 4px;
             VerticalLayout {
                 alignment: center;
-                IconButton { icon: @image-url("icons/list-music.svg"); active: App.queue-open; label: "Queue"; clicked => { App.queue-open = !App.queue-open; } }
+                IconButton { icon: @image-url("icons/list-music.svg"); active: App.queue-open; label: "Queue"; clicked => { App.toggle-queue(); } }
             }
             VerticalLayout {
                 alignment: center;

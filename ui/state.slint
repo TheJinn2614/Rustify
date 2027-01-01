@@ -15,6 +15,22 @@ export struct Song {
     liked: bool,
 }
 
+export enum Mark { free, owned, preview, waiting, running, failed }
+
+/// A song on SoundCloud or YouTube, or its download. `row` is -1 for the empty space at the end.
+export struct OnlineSong {
+    row: int,
+    title: string,
+    artist: string,
+    detail: string,
+    cover: image,
+    seed: int,
+    mark: Mark,
+    progress: float,
+    /// In the library, or -1.
+    track: int,
+}
+
 /// Something with a cover that opens or plays: an album, an artist or a song.
 export struct Card {
     key: string,
@@ -72,6 +88,19 @@ export global App {
     in-out property <bool> sidebar-open: true;
     in-out property <length> sidebar-width: 262px;
     in-out property <bool> queue-open;
+    in-out property <bool> downloads-open;
+    /// Which of the two the side panel showed last, for while it slides away.
+    in-out property <bool> side-is-downloads;
+    public function toggle-queue() {
+        root.queue-open = !root.queue-open;
+        root.downloads-open = false;
+        if root.queue-open { root.side-is-downloads = false; }
+    }
+    public function toggle-downloads() {
+        root.downloads-open = !root.downloads-open;
+        root.queue-open = false;
+        if root.downloads-open { root.side-is-downloads = true; }
+    }
     callback open(section: string);
     callback back();
     callback forward();
@@ -103,6 +132,37 @@ export global App {
     callback new-playlist();
     callback rename-playlist(key: string);
     callback delete-playlist(key: string);
+
+    // Online
+    /// The search page shows online results, and not only the library's.
+    in-out property <bool> online;
+    /// They are a playlist behind a link.
+    in-out property <bool> online-is-list;
+    in-out property <bool> online-busy;
+    /// The whole list is being downloaded.
+    in-out property <bool> online-taken;
+    in-out property <string> online-title;
+    in-out property <string> online-note;
+    in-out property <[OnlineSong]> online-songs;
+    in-out property <string> search-button;
+    in-out property <string> search-hint;
+    callback search-online();
+    callback close-online();
+    callback download(row: int);
+    callback download-all();
+    callback retry-result(row: int);
+    callback play-song(track: int);
+
+    // Downloads
+    in-out property <[OnlineSong]> downloads;
+    in-out property <int> downloads-active;
+    in-out property <int> downloads-failed;
+    in-out property <string> downloads-folder;
+    callback cancel-download(row: int);
+    callback retry-download(row: int);
+    callback cancel-downloads();
+    callback retry-failed();
+    callback clear-finished();
 
     // Right-click menu
     in-out property <bool> menu-open;
@@ -190,7 +250,6 @@ export global App {
     in-out property <string> library-summary;
     in-out property <bool> close-to-tray;
     in-out property <bool> find-covers;
-    in-out property <bool> has-ytdlp;
     in-out property <string> memory;
     in-out property <string> version;
     in-out property <string> toast;

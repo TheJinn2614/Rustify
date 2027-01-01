@@ -2,14 +2,13 @@
 
 A lightweight local music player for Windows, written in Rust.
 
-**Status.** Library, playback, queue, search, likes, playlists, themes, media keys and online covers.
+**Status.** Library, playback, queue, search, likes, playlists, themes, media keys, online covers
+and downloads from SoundCloud and YouTube.
 
 ## Setup
 
 Needs [Rust](https://rustup.rs) 1.95 or newer and the Visual Studio C++ build tools
 ("Desktop development with C++").
-
-Optional: `winget install yt-dlp.yt-dlp` lets it find covers on SoundCloud and YouTube.
 
 ## Usage
 
@@ -38,6 +37,11 @@ such as `Q` for *Add to queue*.
 
 Drag songs in the queue to change their order. *Clear queue* stops the music after the current song.
 
+Type in the search box and press Enter to search SoundCloud and YouTube as well, or paste a link to a
+song or playlist from there. Downloads go into the music folder in the quality the site offers, with
+title, artist and cover. Rustify fetches yt-dlp and Deno for this by itself, into
+`%LOCALAPPDATA%\Rustify\tools`, and keeps them up to date.
+
 ## Themes
 
 A theme is a small `.toml` file in `%LOCALAPPDATA%\Rustify\themes`. *Save current look* in the settings
@@ -51,7 +55,9 @@ makes one to start from. Edits to the active theme show up as soon as the file i
 | `ui/` | The interface, in Slint |
 | `src/app.rs`, `src/app/` | Connects the interface to everything else |
 | `src/player.rs` | Playback engine, on its own thread |
-| `src/covers.rs`, `src/online.rs`, `src/ytdlp.rs` | Covers, from the files or from the internet |
+| `src/covers.rs`, `src/online.rs` | Covers, from the files or from the internet |
+| `src/ytdlp.rs`, `src/download.rs`, `src/remux.rs` | Online search, and downloads into the library |
+| `src/tools.rs` | Fetches and updates yt-dlp and Deno |
 | `src/backdrop.rs` | The blurred background |
 | `src/media.rs` | Media keys and the song in Windows' media controls |
 | `src/install.rs` | Start menu shortcut |
@@ -62,7 +68,7 @@ Settings, themes, covers and the library live in `%LOCALAPPDATA%\Rustify`.
 
 ## How it behaves
 
-- Music files are only ever read. Nothing is moved, renamed or edited.
+- Music you already have is only ever read. Downloads are added next to it, and never replace a file.
 - Drives are recognised by volume serial, so a changed drive letter doesn't matter.
 - Tracks on an unplugged drive show as offline and stay in the library.
 - Tracks whose file was deleted are marked missing, and come back if the file does.

@@ -1,9 +1,11 @@
 //! Turns an audio file into interleaved stereo samples.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
@@ -11,6 +13,14 @@ use symphonia::core::units::{Time, TimeBase};
 
 /// Damaged packets tolerated in a row before a file is given up on.
 const MAX_BAD_PACKETS: usize = 200;
+
+/// Symphonia's own decoders, and one for Opus, which it doesn't have yet.
+static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder::<symphonia_opus::OpusDecoder>();
+    codecs
+});
 
 pub struct Decoder {
     format: Box<dyn FormatReader>,
@@ -44,8 +54,7 @@ impl Decoder {
             .as_ref()
             .and_then(|params| params.audio())
             .context("unknown audio codec")?;
-        let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        let decoder = CODECS.make_audio_decoder(params, &AudioDecoderOptions::default())?;
 
         let mut opened = Self {
             track_id: track.id,

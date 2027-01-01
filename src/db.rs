@@ -10,7 +10,7 @@ use rusqlite::{params, Connection};
 use crate::tags::Metadata;
 
 /// Bump this and add a step in `migrate` whenever the tables change.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE volumes (
@@ -66,13 +66,23 @@ CREATE TABLE playlists (
     name  TEXT NOT NULL
 );
 
--- Ordered by id, which is also the order songs were added in.
 CREATE TABLE playlist_tracks (
     id           INTEGER PRIMARY KEY,
     playlist_id  INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
     track_id     INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
     UNIQUE (playlist_id, track_id)
 );
+";
+
+const SCHEMA_V4: &str = "
+ALTER TABLE playlist_tracks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+UPDATE playlist_tracks SET position = id;
+
+-- Which upload a song was downloaded from, such as 'YouTube:dQw4w9WgXcQ'.
+CREATE TABLE downloads (
+    source    TEXT PRIMARY KEY,
+    track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE
+) WITHOUT ROWID;
 ";
 
 pub struct Library {
@@ -323,9 +333,9 @@ impl Library {
         let mut statement = self
             .conn
             .prepare("SELECT id, name FROM playlists ORDER BY id")?;
-        let mut songs = self
-            .conn
-            .prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY id")?;
+        let mut songs = self.conn.prepare(
+            "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position, id",
+        )?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.map(|row| {
             let (id, name) = row?;
@@ -363,11 +373,54 @@ impl Library {
 
     /// Returns false when the song was already in there.
     pub fn add_to_playlist(&self, playlist: i64, track: i64) -> Result<bool> {
+        let end = self.playlist_end(playlist)?;
+        self.place_in_playlist(playlist, track, end)
+    }
+
+    /// The position after a playlist's last song.
+    pub fn playlist_end(&self, playlist: i64) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT coalesce(max(position), 0) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
+            [playlist],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Adds a song at a position, so songs can arrive in any order. Does nothing if the playlist
+    /// is gone by then.
+    pub fn place_in_playlist(&self, playlist: i64, track: i64, position: i64) -> Result<bool> {
         let added = self.conn.execute(
-            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id) VALUES (?1, ?2)",
-            [playlist, track],
+            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position)
+             SELECT id, ?2, ?3 FROM playlists WHERE id = ?1",
+            [playlist, track, position],
         )?;
         Ok(added > 0)
+    }
+
+    pub fn track_at(&self, volume_id: i64, rel_path: &str) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT id FROM tracks WHERE volume_id = ?1 AND rel_path = ?2",
+            params![volume_id, rel_path],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn remember_download(&self, source: &str, track: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO downloads (source, track_id) VALUES (?1, ?2)",
+            params![source, track],
+        )?;
+        Ok(())
+    }
+
+    /// Songs by the upload they came from, without those whose file is gone.
+    pub fn downloads(&self) -> Result<HashMap<String, i64>> {
+        let mut statement = self.conn.prepare(
+            "SELECT d.source, d.track_id FROM downloads d JOIN tracks t ON t.id = d.track_id
+             WHERE t.missing = 0",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn remove_from_playlist(&self, playlist: i64, track: i64) -> Result<()> {
@@ -448,6 +501,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     if version < 3 {
         tx.execute_batch(SCHEMA_V3)?;
     }
+    if version < 4 {
+        tx.execute_batch(SCHEMA_V4)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -504,9 +560,25 @@ mod tests {
         };
         assert_eq!(library.playlists()?, [expected]);
 
+        // Downloads can finish in any order.
+        let later = library.create_playlist("later")?;
+        for (track, position) in [(2, 3), (1, 1), (3, 2)] {
+            assert!(library.place_in_playlist(later, track, position)?);
+        }
+        library.remove_from_playlist(later, 1)?;
+        library.add_to_playlist(later, 1)?;
+        assert_eq!(library.playlists()?[1].tracks, [3, 2, 1]);
+        library.delete_playlist(later)?;
+        assert!(!library.place_in_playlist(later, 1, 1)?);
+
+        library.remember_download("YouTube:x", 2)?;
+        assert_eq!(library.downloads()?.get("YouTube:x"), Some(&2));
+        library.mark_missing(&[2])?;
+        assert!(library.downloads()?.is_empty());
+
         library.delete_playlist(mix)?;
         assert!(library.playlists()?.is_empty());
-        assert_eq!(library.stats()?.tracks, 3);
+        assert_eq!(library.stats()?.tracks, 2);
         Ok(())
     }
 }

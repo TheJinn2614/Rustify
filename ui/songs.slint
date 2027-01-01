@@ -3,7 +3,7 @@ import { Theme } from "theme.slint";
 import { App, Song } from "state.slint";
 import { Label, Icon, IconButton, Cover, NowPlaying, PillButton } from "widgets.slint";
 
-component SongRow inherits Rectangle {
+export component SongRow inherits Rectangle {
     in property <Song> song;
     private property <bool> current: root.song.id == App.current.id;
     private property <bool> lit: touch.has-hover || cover-touch.has-hover || like.has-hover;
@@ -205,20 +205,4 @@ export component TracksPage inherits VerticalLayout {
             : "No songs here.";
     }
     if App.songs.length > 0: SongList { }
-}
-
-export component SearchPage inherits VerticalLayout {
-    spacing: 14px;
-    HorizontalLayout {
-        height: 44px;
-        padding-left: 4px;
-        Label {
-            text: App.query == "" ? "Search your music" : App.list-title;
-            font-family: Theme.display-font;
-            font-size: 26px;
-            font-weight: 700;
-        }
-        Label { horizontal-alignment: right; text: App.list-subtitle; color: Theme.muted; }
-    }
-    SongList { }
 }

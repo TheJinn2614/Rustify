@@ -29,6 +29,32 @@ pub struct Found {
     pub searched_uploads: bool,
 }
 
+/// Windows' own TLS and certificates, so there is nothing extra to ship.
+fn agent(time_limit: Duration) -> Agent {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
+    let config = Agent::config_builder()
+        .timeout_global(Some(time_limit))
+        .tls_config(tls)
+        .user_agent(concat!("Rustify/", env!("CARGO_PKG_VERSION")))
+        .build();
+    config.into()
+}
+
+/// A small text file.
+pub fn text(url: &str) -> Result<String> {
+    let mut reply = agent(Duration::from_secs(30)).get(url).call()?;
+    Ok(reply.body_mut().read_to_string()?)
+}
+
+/// A file too big to hold in RAM.
+pub fn big_file(url: &str) -> Result<impl std::io::Read> {
+    let reply = agent(Duration::from_secs(15 * 60)).get(url).call()?;
+    Ok(reply.into_body().into_reader())
+}
+
 pub struct Client {
     agent: Agent,
     deezer: String,
@@ -81,18 +107,8 @@ impl Default for Client {
 
 impl Client {
     pub(crate) fn with_servers(deezer: &str, itunes: &str) -> Self {
-        // Windows' own TLS and certificates, so there is nothing extra to ship.
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .build();
-        let config = Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
-            .tls_config(tls)
-            .user_agent(concat!("Rustify/", env!("CARGO_PKG_VERSION")))
-            .build();
         Self {
-            agent: config.into(),
+            agent: agent(Duration::from_secs(20)),
             deezer: deezer.into(),
             itunes: itunes.into(),
             last_deezer: None,
@@ -179,7 +195,7 @@ impl Client {
         serde_json::from_str(&text).context("the music database gave an unexpected answer")
     }
 
-    fn download(&self, url: &str) -> Result<Vec<u8>> {
+    pub fn download(&self, url: &str) -> Result<Vec<u8>> {
         let local = cfg!(test) && url.starts_with("http://127.0.0.1");
         ensure!(
             url.starts_with("https://") || local,
@@ -281,7 +297,7 @@ fn plain(text: &str) -> String {
 }
 
 /// Lowercase letters and digits only.
-fn letters(text: &str) -> String {
+pub fn letters(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .filter(|c| c.is_alphanumeric())

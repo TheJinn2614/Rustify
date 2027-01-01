@@ -2,6 +2,7 @@
 
 mod catalogue;
 mod models;
+mod online;
 mod visualizer;
 
 use std::cell::RefCell;
@@ -20,9 +21,10 @@ use crate::media::{MediaControls, Request};
 use crate::player::{Command, Player, Repeat, State};
 use crate::settings::{Background, Settings, Side};
 use crate::theme::{self, Look, Rgb, Theme};
-use crate::{clock, data_dir, memory, scanner, volume, window, ytdlp};
+use crate::{clock, data_dir, memory, scanner, volume, window};
 use catalogue::{artist_name, summary, Catalogue};
 use models::{CardItem, CardModel, CoverStore, SongModel};
+use online::Online;
 use visualizer::Visualizer;
 
 // The interface code Slint generates.
@@ -76,7 +78,10 @@ pub fn run() -> Result<()> {
     });
     slint::run_event_loop_until_quit()?;
 
-    with_app(|app| app.save());
+    with_app(|app| {
+        app.save();
+        app.online.shut_down();
+    });
     APP.set(None);
     Ok(())
 }
@@ -135,6 +140,8 @@ struct App {
     /// Missing if Windows wouldn't give us any, which leaves only the media keys dead.
     media: Option<MediaControls>,
     visualizer: Visualizer,
+
+    online: Online,
 
     songs: Rc<SongModel>,
     queue: Rc<SongModel>,
@@ -221,6 +228,7 @@ impl App {
             slow_timer: Timer::default(),
             save_timer: Timer::default(),
             toast_timer: Timer::default(),
+            online: Online::new(&data),
             ui,
             data,
             settings,
@@ -266,6 +274,7 @@ impl App {
         self.show_folders();
         self.update_tray();
 
+        self.start_online();
         self.start_media_controls();
         self.player.send(Command::SetRepeat(self.settings.repeat));
         let last = self
@@ -298,6 +307,20 @@ impl App {
             on_open(section) => |app, section: slint::SharedString| app.open(&section);
             on_back() => |app| app.go(-1);
             on_forward() => |app| app.go(1);
+            on_search_online() => |app| app.search_online();
+            on_close_online() => |app| {
+                app.close_online();
+                app.show_search_hint();
+            };
+            on_download(row) => |app, row: i32| app.download_one(row as usize);
+            on_download_all() => |app| app.download_list();
+            on_retry_result(row) => |app, row: i32| app.retry_result(row as usize);
+            on_cancel_download(row) => |app, row: i32| app.cancel_download(row as usize);
+            on_retry_download(row) => |app, row: i32| app.retry_download(row as usize);
+            on_cancel_downloads() => |app| app.cancel_downloads();
+            on_retry_failed() => |app| app.retry_failed();
+            on_clear_finished() => |app| app.clear_finished();
+            on_play_song(track) => |app, track: i32| app.play_song(track as i64);
             on_search(query) => |app, query: slint::SharedString| app.search(&query);
             on_show_side(side) => |app, side: ui::Side| {
                 app.settings.side = match side {
@@ -500,12 +523,14 @@ impl App {
             "search" => ui::Page::Search,
             _ => ui::Page::Tracks,
         };
+        // Coming back to online results, which stay until the next search.
+        if section == "search" && self.state().get_query().is_empty() {
+            self.state().set_query(self.online.asked.as_str().into());
+            self.show_search_hint();
+        }
         match page {
             ui::Page::Tracks | ui::Page::Search => self.show_list(section),
-            ui::Page::Settings => {
-                self.show_folders();
-                self.state().set_has_ytdlp(ytdlp::program().is_some());
-            }
+            ui::Page::Settings => self.show_folders(),
             ui::Page::Home => {}
         }
         let state = self.state();
@@ -608,6 +633,10 @@ impl App {
     }
 
     fn search(&mut self, query: &str) {
+        if query.trim() != self.online.asked {
+            self.close_online();
+        }
+        self.show_search_hint();
         if query.trim().is_empty() {
             if self.section() == "search" {
                 self.go(-1);
@@ -1097,6 +1126,15 @@ impl App {
                 shuffled,
                 false,
             );
+        }
+    }
+
+    /// Plays one song of the library, with the rest of it to follow.
+    fn play_song(&mut self, id: i64) {
+        let all = self.catalogue.tracks_for("songs");
+        let index = self.catalogue.index_of(id);
+        if let Some(start) = all.iter().position(|&other| Some(other) == index) {
+            self.play("All songs", all, Some(start), self.settings.shuffled, false);
         }
     }
 
@@ -1702,15 +1740,11 @@ impl App {
         };
         let changed = report.added + report.updated + report.missing;
         if changed > 0 {
-            match Catalogue::load(&self.library) {
-                Ok(catalogue) => self.catalogue = catalogue,
-                Err(error) => self.toast(&format!("Could not read the library: {error:#}")),
-            }
             if report.updated > 0 {
                 self.covers.forget();
             }
-            self.show_library();
-            self.show_current();
+            self.reload_library();
+            self.show_online_marks();
         }
         self.show_folders();
         if !quiet || report.added > 0 {
@@ -1721,6 +1755,16 @@ impl App {
                 (added, missing) => format!("{} added, {missing} gone", crate::count(added)),
             });
         }
+    }
+
+    /// Picks up songs that were added, changed or removed.
+    fn reload_library(&mut self) {
+        match Catalogue::load(&self.library) {
+            Ok(catalogue) => self.catalogue = catalogue,
+            Err(error) => self.toast(&format!("Could not read the library: {error:#}")),
+        }
+        self.show_library();
+        self.show_current();
     }
 
     // ---- The rest ----
@@ -1769,6 +1813,11 @@ impl App {
         if let Err(error) = self.settings.save(&self.data.join("settings.toml")) {
             self.toast(&format!("Could not save your settings: {error:#}"));
         }
+        let downloads = self.data.join("downloads.json");
+        let _ = match self.online.unfinished() {
+            none if none.is_empty() => std::fs::remove_file(downloads),
+            left => std::fs::write(downloads, serde_json::to_string(&left).unwrap_or_default()),
+        };
     }
 }
 

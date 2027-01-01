@@ -238,8 +238,7 @@ export component SettingsPage inherits ScrollView {
             }
             SwitchRow {
                 title: "Find missing covers online";
-                note: App.has-ytdlp ? "Searches Deezer, SoundCloud, YouTube and Apple by title and artist. Your music files are never changed"
-                    : "Only Deezer and Apple for now. Install yt-dlp to search SoundCloud and YouTube as well";
+                note: "Searches Deezer, SoundCloud, YouTube and Apple by title and artist. Your music files are never changed";
                 checked <=> App.find-covers;
                 changed-by-user => { App.setting-changed(); }
             }

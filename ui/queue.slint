@@ -227,7 +227,7 @@ export component QueuePanel inherits Glass {
                 clear-label := Label { text: "Clear queue"; font-weight: 600; overflow: clip; color: clear.has-hover ? Theme.text : Theme.muted; }
                 clear := TouchArea { mouse-cursor: pointer; clicked => { App.clear-queue(); } }
             }
-            IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.queue-open = false; } }
+            IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.toggle-queue(); } }
         }
 
         if App.has-track: VerticalLayout {

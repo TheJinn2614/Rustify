@@ -8,10 +8,14 @@ use anyhow::Result;
 
 use super::models::CardItem;
 use crate::db::{Library, Playlist, Track};
+use crate::online::{lead, letters};
 
 const SHELF: usize = 12;
 /// Songs to try for a cover before settling for none.
 const COVER_TRIES: usize = 12;
+
+/// How far lengths in seconds may differ for a song to be the same.
+const SAME_LENGTH: f64 = 5.0;
 
 pub struct Catalogue {
     tracks: Arc<Vec<Track>>,
@@ -21,13 +25,19 @@ pub struct Catalogue {
     artists: Vec<CardItem>,
     albums: Vec<CardItem>,
     playlists: Vec<Playlist>,
+    /// Songs by the upload they came from.
+    downloads: HashMap<String, i64>,
+    /// Songs by title, in lowercase letters only.
+    titles: HashMap<String, Vec<usize>>,
 }
 
 impl Catalogue {
     pub fn load(library: &Library) -> Result<Self> {
         let (mut tracks, _) = library.search(&[], usize::MAX)?;
         tracks.retain(|track| !track.missing);
-        Ok(Self::new(tracks, library.playlists()?))
+        let mut catalogue = Self::new(tracks, library.playlists()?);
+        catalogue.downloads = library.downloads()?;
+        Ok(catalogue)
     }
 
     fn new(tracks: Vec<Track>, playlists: Vec<Playlist>) -> Self {
@@ -37,7 +47,13 @@ impl Catalogue {
             .filter(|artist| !artist.contains(", "))
             .map(str::to_lowercase)
             .collect();
+        let mut titles: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, track) in tracks.iter().enumerate() {
+            titles.entry(letters(&track.title)).or_default().push(index);
+        }
         let mut catalogue = Self {
+            downloads: HashMap::new(),
+            titles,
             by_id: tracks
                 .iter()
                 .enumerate()
@@ -95,6 +111,32 @@ impl Catalogue {
 
     pub fn get(&self, id: i64) -> Option<&Track> {
         self.tracks.get(self.index_of(id)?)
+    }
+
+    /// The song in the library that is the same as one online, if any.
+    pub fn find_same(
+        &self,
+        source: &str,
+        title: &str,
+        artist: &str,
+        seconds: Option<f64>,
+    ) -> Option<i64> {
+        if let Some(&id) = self.downloads.get(source) {
+            return self.get(id).map(|track| track.id);
+        }
+        let title = letters(title);
+        let artist = letters(lead(artist));
+        let same = |track: &&Track| {
+            let other = track.artist.as_deref().map(|name| letters(lead(name)));
+            let length = track.duration_ms.map(|ms| ms as f64 / 1000.0);
+            let as_long = length
+                .zip(seconds)
+                .is_none_or(|(a, b)| (a - b).abs() <= SAME_LENGTH);
+            as_long && other.is_some_and(|other| other == artist)
+        };
+        let named = self.titles.get(&title).filter(|_| !title.is_empty())?;
+        let mut tracks = named.iter().map(|&index| &self.tracks[index]);
+        tracks.find(same).map(|track| track.id)
     }
 
     pub fn set_liked(&mut self, id: i64, liked: bool) {

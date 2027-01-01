@@ -1,0 +1,96 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App } from "state.slint";
+import { Label, IconButton, PillButton } from "widgets.slint";
+import { SongRow, SongList } from "songs.slint";
+import { OnlineRow } from "online.slint";
+
+component Heading inherits Label {
+    font-size: 17px;
+    font-weight: 700;
+    font-family: Theme.display-font;
+    height: 34px;
+}
+
+/// The best few songs of the library, and what was found online under them.
+component MixedResults inherits ScrollView {
+    /// The last row of the list is empty.
+    private property <int> mine: max(0, App.songs.length - 1);
+
+    content-width: self.visible-width;
+    content-height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        width: root.visible-width;
+        alignment: start;
+        if root.mine > 0: HorizontalLayout {
+            height: 40px;
+            padding-right: 14px;
+            Heading { horizontal-stretch: 1; text: "In your music"; }
+            if root.mine > 4: PillButton { text: "Show all " + root.mine; clicked => { App.close-online(); } }
+        }
+        for i in min(4, root.mine): SongRow { song: App.songs[i]; }
+        if root.mine > 0: Rectangle { height: 14px; }
+        Heading { text: App.online-title; }
+        for song in App.online-songs: VerticalLayout {
+            if song.row >= 0: OnlineRow { song: song; }
+        }
+        if App.online-note != "": Label { height: 34px; text: App.online-note; color: Theme.muted; }
+        Rectangle { height: 110px; }
+    }
+}
+
+export component SearchPage inherits VerticalLayout {
+    spacing: 14px;
+
+    HorizontalLayout {
+        height: 44px;
+        padding-left: 4px;
+        padding-right: 14px;
+        spacing: 14px;
+        Label {
+            horizontal-stretch: 1;
+            text: App.query == "" ? "Search" : App.online && App.online-is-list ? App.online-title : App.list-title;
+            font-family: Theme.display-font;
+            font-size: 26px;
+            font-weight: 700;
+        }
+        if !App.online || App.online-is-list: Label {
+            text: App.online ? App.online-note : App.songs.length > 0 ? App.list-subtitle : "";
+            color: Theme.muted;
+            overflow: clip;
+        }
+        if !App.online && App.query != "" && App.search-button != "": VerticalLayout {
+            alignment: center;
+            PillButton { text: App.search-button; icon: @image-url("icons/globe.svg"); clicked => { App.search-online(); } }
+        }
+        if App.online && App.online-is-list: VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: !App.online-taken ? "Download all" : App.downloads-active > 0 || App.online-busy ? "Downloading" : "Done";
+                icon: App.online-taken && App.downloads-active == 0 && !App.online-busy ? @image-url("icons/circle-check.svg") : @image-url("icons/download.svg");
+                primary: !App.online-taken;
+                clicked => { App.download-all(); }
+            }
+        }
+    }
+
+    if !App.online && App.songs.length == 0 && App.query != "": Label {
+        vertical-alignment: top;
+        vertical-stretch: 1;
+        color: Theme.muted;
+        text: App.search-hint;
+    }
+    if !App.online && App.songs.length > 0: SongList { }
+    if App.online && !App.online-is-list: MixedResults { }
+    if App.online && App.online-is-list: Rectangle {
+        ListView {
+            width: 100%;
+            height: 100%;
+            for song in App.online-songs: Rectangle {
+                height: song.row < 0 ? 120px : 58px;
+                if song.row >= 0: OnlineRow { width: parent.width; song: song; }
+            }
+        }
+    }
+}

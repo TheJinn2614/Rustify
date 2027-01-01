@@ -1,0 +1,264 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, Mark, OnlineSong } from "state.slint";
+import { Glass, Label, Icon, IconButton, Cover, PillButton } from "widgets.slint";
+
+component ProgressLine inherits Rectangle {
+    in property <float> progress;
+    height: 3px;
+    border-radius: 1.5px;
+    background: Theme.text.with-alpha(0.16);
+    Rectangle {
+        x: 0;
+        width: parent.width * root.progress;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+}
+
+/// A cover that plays the song once it is in the library.
+component PlayCover inherits Rectangle {
+    in property <OnlineSong> song;
+    in property <bool> lit;
+    out property <bool> has-hover: touch.has-hover;
+    width: 40px;
+    height: 40px;
+    Cover { source: root.song.cover; seed: root.song.seed; }
+    if root.song.track >= 0: Rectangle {
+        border-radius: Theme.small-radius;
+        background: #000000a0;
+        opacity: root.lit || touch.has-hover ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+        Icon { source: @image-url("icons/play-fill.svg"); size: 16px; tint: white; }
+    }
+    touch := TouchArea {
+        enabled: root.song.track >= 0;
+        mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { App.play-song(root.song.track); }
+    }
+}
+
+/// A search result.
+export component OnlineRow inherits Rectangle {
+    in property <OnlineSong> song;
+    private property <bool> lit: touch.has-hover || cover.has-hover;
+
+    height: 58px;
+
+    Rectangle {
+        x: 0;
+        width: parent.width - 14px;
+        height: 54px;
+        border-radius: Theme.small-radius;
+        background: root.lit ? Theme.fill : transparent;
+        animate background { duration: Theme.quick; }
+
+        touch := TouchArea {
+            double-clicked => {
+                if root.song.track >= 0 {
+                    App.play-song(root.song.track);
+                } else if root.song.mark == Mark.free {
+                    App.download(root.song.row);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 12px;
+
+            VerticalLayout {
+                alignment: center;
+                cover := PlayCover { song: root.song; lit: root.lit; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Label { text: root.song.title; font-size: 14px; font-weight: 600; }
+                Label { text: root.song.artist; color: Theme.muted; font-size: 12px; }
+            }
+            Label { text: root.song.detail; color: Theme.muted; font-size: 12px; overflow: clip; }
+            VerticalLayout {
+                alignment: center;
+                width: 92px;
+                Rectangle {
+                    height: 36px;
+                    if root.song.mark == Mark.free: IconButton {
+                        x: parent.width - self.width;
+                        icon: @image-url("icons/download.svg");
+                        label: "Download";
+                        filled: root.lit;
+                        clicked => { App.download(root.song.row); }
+                    }
+                    if root.song.mark == Mark.owned: Icon {
+                        x: parent.width - self.width - 9px;
+                        source: @image-url("icons/circle-check.svg");
+                        tint: Theme.accent;
+                        accessible-role: image;
+                        accessible-label: "In your library";
+                    }
+                    if root.song.mark == Mark.preview: Label {
+                        text: "Preview only";
+                        font-size: 12px;
+                        color: Theme.muted;
+                        horizontal-alignment: right;
+                    }
+                    if root.song.mark == Mark.waiting: Label {
+                        text: "Waiting";
+                        font-size: 12px;
+                        color: Theme.muted;
+                        horizontal-alignment: right;
+                    }
+                    if root.song.mark == Mark.running: ProgressLine {
+                        x: parent.width - self.width - 4px;
+                        width: 64px;
+                        progress: root.song.progress;
+                    }
+                    if root.song.mark == Mark.failed: HorizontalLayout {
+                        Label { text: "Failed"; font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
+                        IconButton {
+                            icon: @image-url("icons/rotate-cw.svg");
+                            icon-size: 16px;
+                            label: "Try again";
+                            clicked => { App.retry-result(root.song.row); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Opens the panel, and shows how many songs are on their way.
+export component DownloadsButton inherits Rectangle {
+    width: 36px;
+    height: 36px;
+    IconButton {
+        icon: @image-url("icons/download.svg");
+        filled: true;
+        active: App.downloads-open || App.downloads-active > 0;
+        label: "Downloads";
+        clicked => { App.toggle-downloads(); }
+    }
+    if App.downloads-active > 0: Rectangle {
+        x: parent.width - self.width + 5px;
+        y: -4px;
+        width: max(18px, count.preferred-width + 10px);
+        height: 18px;
+        border-radius: 9px;
+        background: Theme.accent;
+        count := Label {
+            text: App.downloads-active;
+            font-size: 11px;
+            font-weight: 700;
+            color: Theme.on-accent;
+            horizontal-alignment: center;
+            overflow: clip;
+        }
+    }
+}
+
+component DownloadRow inherits Rectangle {
+    in property <OnlineSong> song;
+    private property <bool> running: root.song.mark == Mark.running;
+
+    height: 60px;
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 0;
+        padding-right: 10px;
+        spacing: 11px;
+        VerticalLayout {
+            alignment: center;
+            PlayCover { song: root.song; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: root.running ? 5px : 2px;
+            Label { text: root.song.title; font-weight: 600; }
+            if root.running: ProgressLine { progress: root.song.progress; }
+            Label {
+                text: root.running ? root.song.detail
+                    : root.song.mark == Mark.owned ? root.song.artist
+                    : root.song.artist + "  ·  " + root.song.detail;
+                visible: root.song.mark != Mark.failed;
+                height: self.visible ? self.preferred-height : 0px;
+                font-size: 12px;
+                color: Theme.muted;
+            }
+            if root.song.mark == Mark.failed: Label {
+                text: root.song.detail;
+                font-size: 12px;
+                color: Theme.accent;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                if root.song.mark == Mark.failed: IconButton {
+                    width: 30px;
+                    height: 30px;
+                    icon: @image-url("icons/rotate-cw.svg");
+                    icon-size: 15px;
+                    label: "Try again";
+                    clicked => { App.retry-download(root.song.row); }
+                }
+                if root.song.mark == Mark.owned: Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    Icon { source: @image-url("icons/circle-check.svg"); size: 17px; tint: Theme.accent; }
+                }
+                if root.song.mark != Mark.owned: IconButton {
+                    width: 30px;
+                    height: 30px;
+                    icon: @image-url("icons/x.svg");
+                    icon-size: 15px;
+                    label: root.song.mark == Mark.failed ? "Remove" : "Cancel";
+                    clicked => { App.cancel-download(root.song.row); }
+                }
+            }
+        }
+    }
+}
+
+export component DownloadsPanel inherits Glass {
+    // Takes clicks that would reach what lies under it in a narrow window.
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 16px;
+        padding-right: 8px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            height: 32px;
+            padding-right: 6px;
+            Label { horizontal-stretch: 1; text: "Downloads"; font-family: Theme.display-font; font-size: 18px; font-weight: 700; }
+            IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.toggle-downloads(); } }
+        }
+
+        if App.downloads.length > 0: HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if App.downloads-active > 0: PillButton { text: "Cancel all"; clicked => { App.cancel-downloads(); } }
+            if App.downloads-active == 0 && App.downloads-failed > 0: PillButton { text: "Retry failed"; clicked => { App.retry-failed(); } }
+            if App.downloads.length > App.downloads-active: PillButton { text: "Clear finished"; clicked => { App.clear-finished(); } }
+        }
+
+        if App.downloads.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: start;
+            spacing: 4px;
+            Label { text: "Nothing here yet"; font-weight: 600; }
+            Label { text: "Type a song or paste a link in the search box, then press Enter."; color: Theme.muted; wrap: word-wrap; }
+        }
+        if App.downloads.length > 0: ListView {
+            vertical-stretch: 1;
+            for song in App.downloads: DownloadRow { width: parent.width; song: song; }
+        }
+        Label { text: App.downloads-folder; font-size: 12px; color: Theme.muted; }
+    }
+}

@@ -64,12 +64,7 @@ pub fn scan(library: &mut Library, folder: &Path, progress: impl Fn(usize)) -> R
 
         let track = (|| {
             let rel_path = relative(path, &volume.mount)?;
-            let info = entry.metadata()?;
-            let size = info.len() as i64;
-            let mtime = info
-                .modified()?
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |age| age.as_millis() as i64);
+            let (size, mtime) = size_and_age(&entry.metadata()?)?;
 
             let old = known.remove(&rel_path);
             if old.as_ref().is_some_and(|old| old.is_current(size, mtime)) {
@@ -132,7 +127,33 @@ pub fn scan(library: &mut Library, folder: &Path, progress: impl Fn(usize)) -> R
     Ok(report)
 }
 
-fn is_audio(path: &Path) -> bool {
+/// Adds one file inside an indexed folder, and returns its ID.
+pub fn add_file(library: &mut Library, path: &Path) -> Result<i64> {
+    let path = path.canonicalize()?;
+    let volume = volume::of_path(&path)?;
+    let volume_id = library.upsert_volume(&volume.serial, &volume.label)?;
+    let rel_path = relative(&path, &volume.mount)?;
+    let (size, mtime) = size_and_age(&path.metadata()?)?;
+    let (meta, _) = tags::read(&path)?;
+    let track = NewTrack {
+        rel_path: rel_path.clone(),
+        size,
+        mtime,
+        meta,
+    };
+    library.save_tracks(volume_id, &[track])?;
+    library.track_at(volume_id, &rel_path)
+}
+
+fn size_and_age(info: &std::fs::Metadata) -> Result<(i64, i64)> {
+    let age = info.modified()?.duration_since(UNIX_EPOCH);
+    Ok((
+        info.len() as i64,
+        age.map_or(0, |age| age.as_millis() as i64),
+    ))
+}
+
+pub fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
@@ -196,6 +217,14 @@ mod tests {
         fs::rename(&away, music.join("A - One.wav"))?;
         assert_eq!(counts(&run(&music)?), (0, 1, 1, 0));
         assert_eq!(counts(&run(&sub)?), (0, 0, 1, 0));
+
+        // A file added on its own is known to the next scan.
+        fs::write(music.join("C - New.wav"), wav(800))?;
+        let id = add_file(&mut library, &music.join("C - New.wav"))?;
+        assert_eq!(id, add_file(&mut library, &music.join("C - New.wav"))?);
+        fs::remove_file(music.join("C - New.wav"))?;
+        let mut run = |folder: &Path| scan(&mut library, folder, |_| ());
+        assert_eq!(counts(&run(&music)?), (0, 0, 2, 1));
 
         // A damaged file is still listed, under its file name.
         fs::write(music.join("B - Broken.mp3"), "garbage")?;

@@ -17,7 +17,7 @@ use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 use crate::db::Track;
 use crate::theme::{Look, Rgb, Theme};
-use crate::{backdrop, online, tags, volume, ytdlp};
+use crate::{backdrop, online, tags, tools, volume};
 
 /// Side of the covers kept on disk.
 const LARGE: u32 = 360;
@@ -311,7 +311,7 @@ impl Worker {
             return false;
         };
         // Installing yt-dlp later makes another look worthwhile.
-        if extent != EVERYWHERE && ytdlp::program().is_some() {
+        if extent != EVERYWHERE && tools::ytdlp().is_some() {
             return false;
         }
         let looked = std::fs::metadata(&mark).and_then(|mark| mark.modified());
@@ -434,6 +434,22 @@ fn save(path: &Path, cover: Option<&RgbImage>) -> Result<()> {
     Ok(std::fs::write(path, file)?)
 }
 
+/// A downloaded picture as a square JPEG to put in a song.
+pub fn for_song(picture: Vec<u8>) -> Option<Vec<u8>> {
+    let picture = decode(ImageReader::new(std::io::Cursor::new(picture)))?;
+    let mut file = Vec::new();
+    JpegEncoder::new_with_quality(&mut file, 90)
+        .encode_image(&cropped(picture, 600))
+        .ok()?;
+    Some(file)
+}
+
+/// A downloaded picture at the size of a list row.
+pub fn for_row(picture: Vec<u8>) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let picture = decode(ImageReader::new(std::io::Cursor::new(picture)))?;
+    Some(to_buffer(&cropped(picture, SMALL)))
+}
+
 fn decode<R: std::io::BufRead + std::io::Seek>(reader: ImageReader<R>) -> Option<RgbImage> {
     // Covers come from anywhere, so don't let a hostile one eat all memory.
     let mut limits = image::Limits::default();
@@ -451,14 +467,19 @@ fn folder_cover(folder: &Path) -> Option<RgbImage> {
 }
 
 fn square(cover: RgbImage) -> RgbImage {
+    cropped(cover, LARGE)
+}
+
+/// Cuts out the middle square, at most `most` pixels wide.
+fn cropped(cover: RgbImage, most: u32) -> RgbImage {
     let side = cover.width().min(cover.height());
     let left = (cover.width() - side) / 2;
     let top = (cover.height() - side) / 2;
-    let cropped = image::imageops::crop_imm(&cover, left, top, side, side).to_image();
-    if side <= LARGE {
-        cropped
+    let middle = image::imageops::crop_imm(&cover, left, top, side, side).to_image();
+    if side <= most {
+        middle
     } else {
-        image::imageops::resize(&cropped, LARGE, LARGE, FilterType::CatmullRom)
+        image::imageops::resize(&middle, most, most, FilterType::CatmullRom)
     }
 }
 
