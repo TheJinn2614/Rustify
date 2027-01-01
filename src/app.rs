@@ -2,6 +2,7 @@
 
 mod catalogue;
 mod import;
+mod lyrics;
 mod models;
 mod online;
 mod stage;
@@ -23,9 +24,10 @@ use crate::media::{MediaControls, Request};
 use crate::player::{Command, Player, Repeat, State};
 use crate::settings::{Background, Settings, Side, Sort};
 use crate::theme::{self, Look, Rgb, Theme};
-use crate::{clock, data_dir, memory, scanner, volume, window};
+use crate::{clock, data_dir, memory, scanner, update, volume, window};
 use catalogue::{artist_name, summary, Catalogue};
 use import::Importer;
+use lyrics::LyricsView;
 use models::{CardItem, CardModel, CoverStore, SongModel};
 use online::Online;
 use stage::StageView;
@@ -157,6 +159,7 @@ struct App {
     online: Online,
     importer: Importer,
     stage: StageView,
+    lyrics: LyricsView,
 
     songs: Rc<SongModel>,
     queue: Rc<SongModel>,
@@ -248,6 +251,7 @@ impl App {
             save_timer: Timer::default(),
             toast_timer: Timer::default(),
             stage: StageView::new(),
+            lyrics: LyricsView::default(),
             importer: Importer::new(online.import_rows()),
             online,
             ui,
@@ -280,6 +284,8 @@ impl App {
         state.set_close_to_tray(self.settings.close_to_tray);
         state.set_stage_motion(self.settings.stage_motion);
         state.set_find_covers(self.settings.find_covers);
+        state.set_find_lyrics(self.settings.find_lyrics);
+        state.set_find_updates(self.settings.find_updates);
         state.set_sidebar_open(self.settings.sidebar_open);
         state.set_sidebar_width(self.settings.sidebar_width.clamp(220.0, 420.0));
         self.show_side();
@@ -299,6 +305,7 @@ impl App {
         self.start_online();
         self.start_importer();
         self.start_media_controls();
+        self.look_for_update();
         self.player.send(Command::SetRepeat(self.settings.repeat));
         let last = self
             .settings
@@ -355,6 +362,17 @@ impl App {
             };
             on_stir_stage() => |app| app.stir_stage();
             on_toggle_fullscreen() => |app| app.toggle_fullscreen();
+            on_seek_lyric(line) => |app, line: i32| app.seek_lyric(line as usize);
+            on_find_on_genius() => |app| app.find_on_genius();
+            on_edit_lyrics() => |app| app.edit_lyrics();
+            on_close_lyrics_editor() => |app| app.close_lyrics_editor();
+            on_save_lyrics(text) => |app, text: slint::SharedString| app.save_lyrics(&text);
+            on_refuse_lyrics() => |app| app.save_lyrics("");
+            on_look_up_lyrics() => |app| app.look_up_lyrics();
+            on_open_update() => |app| window::open_page(&app.state().get_update_page());
+            on_move_in_list(from, to) => |app, from: i32, to: i32| {
+                app.move_in_list(from as usize, to as usize);
+            };
             on_narrow_list() => |app| {
                 let section = app.section().to_string();
                 app.show_list(&section);
@@ -521,10 +539,16 @@ impl App {
                     (state.get_visualizer(), state.get_close_to_tray(), state.get_find_covers());
                 let (open, width) = (state.get_sidebar_open(), state.get_sidebar_width());
                 let stage_motion = state.get_stage_motion();
+                let (lyrics, updates) = (state.get_find_lyrics(), state.get_find_updates());
                 let animations = app.ui.global::<ui::Theme>().get_animations();
                 app.settings.visualizer = visualizer;
                 app.settings.close_to_tray = tray;
                 app.settings.stage_motion = stage_motion;
+                app.settings.find_lyrics = lyrics;
+                if updates != app.settings.find_updates {
+                    app.settings.find_updates = updates;
+                    app.look_for_update();
+                }
                 if app.settings.find_covers != find_covers {
                     app.settings.find_covers = find_covers;
                     app.covers.worker().allow_online(find_covers);
@@ -690,6 +714,9 @@ impl App {
         state.set_list_seed(seed(section));
         state.set_list_icon(self.icon(icon));
         state.set_list_is_playlist(icon == "playlist");
+        state.set_list_can_move(
+            icon == "playlist" && query.trim().is_empty() && sort.unwrap_or_default() == Sort::Own,
+        );
         self.songs.set(tracks.clone(), indexes);
         self.show_list_cover();
     }
@@ -912,6 +939,31 @@ impl App {
             });
         }
         self.playlists_changed(result);
+    }
+
+    /// Moves a playlist's song, or all selected ones along with it, to before another row.
+    fn move_in_list(&mut self, from: usize, to: usize) {
+        let Some(playlist) = playlist_id(self.section()) else {
+            return;
+        };
+        let tracks = self.catalogue.tracks();
+        let rows = self.songs.indexes();
+        let ids: Vec<i64> = rows.iter().map(|&index| tracks[index].id).collect();
+        let Some(&grabbed) = ids.get(from) else {
+            return;
+        };
+        let mut moving = self.songs.selection();
+        if !moving.contains(&grabbed) {
+            moving = vec![grabbed];
+        }
+        let stays = |id: &&i64| !moving.contains(id);
+        let above = ids.iter().take(to).filter(stays);
+        let below = ids.iter().skip(to).filter(stays);
+        let order: Vec<i64> = above.chain(&moving).chain(below).copied().collect();
+        if order != ids {
+            let result = self.library.order_playlist(playlist, &order);
+            self.playlists_changed(result);
+        }
     }
 
     fn playlists_changed(&mut self, result: Result<()>) {
@@ -1438,6 +1490,7 @@ impl App {
             self.save_soon();
         }
         self.show_position();
+        self.follow_lyrics();
         self.show_media_state();
         self.update_timers();
     }
@@ -1545,6 +1598,24 @@ impl App {
         if self.section() == "settings" {
             self.show_memory();
         }
+    }
+
+    /// Once per start, a little later so it doesn't slow that down.
+    fn look_for_update(&self) {
+        if !self.settings.find_updates {
+            self.state().set_update_version("".into());
+            return;
+        }
+        std::thread::spawn(|| {
+            std::thread::sleep(CALM * 2);
+            if let Ok(Some(release)) = update::newer() {
+                send_to_app(move |app| {
+                    let state = app.state();
+                    state.set_update_version(release.version.into());
+                    state.set_update_page(release.page.into());
+                });
+            }
+        });
     }
 
     fn show_memory(&self) {

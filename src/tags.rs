@@ -77,6 +77,28 @@ pub fn cover(path: &Path) -> Option<Vec<u8>> {
     Some(front.or_else(|| pictures().next())?.data().to_vec())
 }
 
+/// Every set of lyrics inside a file, timed ones first and in the LRC format.
+pub fn lyrics(path: &Path) -> Vec<String> {
+    let mut options = ParseOptions::new();
+    options.read_properties(false).read_cover_art(false);
+    let file = Probe::open(path)
+        .and_then(|probe| Ok(probe.guess_file_type()?))
+        .and_then(|probe| probe.options(options).read());
+    let Ok(file) = file else {
+        return Vec::new();
+    };
+    let keys = [ItemKey::Lyrics, ItemKey::UnsyncLyrics];
+    let mut found: Vec<String> = file
+        .tags()
+        .iter()
+        .flat_map(|tag| keys.iter().flat_map(|key| tag.get_strings(*key)))
+        .filter_map(clean)
+        .collect();
+    found.dedup();
+    found.sort_by_key(|text| !text.contains("[00:"));
+    found
+}
+
 fn parse(path: &Path, file: File) -> Result<(TaggedFile, String), FileParseError> {
     let mut options = ParseOptions::new();
     options.read_cover_art(false);

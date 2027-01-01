@@ -53,6 +53,9 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Look for missing covers on the internet.
     pub find_covers: bool,
+    /// Look for lyrics on the internet.
+    pub find_lyrics: bool,
+    pub find_updates: bool,
     pub volume: u8,
     pub shuffled: bool,
     pub repeat: Repeat,
@@ -77,6 +80,8 @@ impl Default for Settings {
             animations: true,
             close_to_tray: false,
             find_covers: true,
+            find_lyrics: true,
+            find_updates: true,
             volume: 60,
             shuffled: false,
             repeat: Repeat::Off,

@@ -1,6 +1,6 @@
 //! The SQLite library. Track paths are stored relative to their volume.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -109,7 +109,7 @@ pub struct NewTrack {
     pub meta: Metadata,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Track {
     pub id: i64,
     pub title: String,
@@ -428,6 +428,34 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Puts a playlist's songs in this order. Ones that aren't mentioned, because their drive is
+    /// unplugged, keep their place.
+    pub fn order_playlist(&self, playlist: i64, order: &[i64]) -> Result<()> {
+        let mut statement = self.conn.prepare(
+            "SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ?1
+             ORDER BY position, id",
+        )?;
+        let now = statement.query_map([playlist], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let now: Vec<(i64, i64)> = now.collect::<rusqlite::Result<_>>()?;
+        let mut order = order.iter();
+        let mentioned: HashSet<i64> = order.clone().copied().collect();
+        // The positions stay the same and only change hands, as an import that is still going
+        // on goes by them.
+        let transaction = self.conn.unchecked_transaction()?;
+        for (track, position) in now {
+            let place = if mentioned.contains(&track) {
+                order.next().copied()
+            } else {
+                None
+            };
+            transaction.execute(
+                "UPDATE playlist_tracks SET position = ?3 WHERE playlist_id = ?1 AND track_id = ?2",
+                [playlist, place.unwrap_or(track), position],
+            )?;
+        }
+        Ok(transaction.commit()?)
+    }
+
     pub fn remove_from_playlist(&self, playlist: i64, track: i64) -> Result<()> {
         self.conn.execute(
             "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
@@ -573,6 +601,11 @@ mod tests {
         library.remove_from_playlist(later, 1)?;
         library.add_to_playlist(later, 1)?;
         assert_eq!(library.playlists()?[1].tracks, [3, 2, 1]);
+        library.order_playlist(later, &[1, 3, 2])?;
+        assert_eq!(library.playlists()?[1].tracks, [1, 3, 2]);
+        // The third is on a drive that isn't there.
+        library.order_playlist(later, &[3, 1])?;
+        assert_eq!(library.playlists()?[1].tracks, [3, 1, 2]);
         library.delete_playlist(later)?;
         assert!(!library.place_in_playlist(later, 1, 1)?);
 

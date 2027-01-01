@@ -147,6 +147,15 @@ export component SettingsPage inherits ScrollView {
             Label { text: "Settings"; font-family: Theme.display-font; font-size: 32px; font-weight: 700; }
         }
 
+        if App.update-version != "": Section {
+            title: "Rustify " + App.update-version + " is out";
+            note: "You have " + App.version + ". Run the new setup file over it, and everything stays as it is.";
+            HorizontalLayout {
+                alignment: start;
+                PillButton { text: "See what's new"; icon: @image-url("icons/external-link.svg"); primary: true; clicked => { App.open-update(); } }
+            }
+        }
+
         Section {
             title: "Themes";
             note: "Pick one, or import a .toml theme or a Spicetify color.ini.";
@@ -240,6 +249,18 @@ export component SettingsPage inherits ScrollView {
                 title: "Moving background on the cover screen";
                 note: "Only moves while that screen is open and music is playing";
                 checked <=> App.stage-motion;
+                changed-by-user => { App.setting-changed(); }
+            }
+            SwitchRow {
+                title: "Look up lyrics online";
+                note: "Asks LRCLIB, a free lyrics library, for the songs you open the lyrics of";
+                checked <=> App.find-lyrics;
+                changed-by-user => { App.setting-changed(); }
+            }
+            SwitchRow {
+                title: "Tell me about new versions";
+                note: "Asks GitHub once when Rustify starts";
+                checked <=> App.find-updates;
                 changed-by-user => { App.setting-changed(); }
             }
             SwitchRow {

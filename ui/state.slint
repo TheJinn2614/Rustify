@@ -45,6 +45,17 @@ export struct StageArt {
     seed: int,
 }
 
+export enum LyricsState { empty, looking, none, unreachable, instrumental, timed, plain }
+
+export enum LineKind { words, backing, heading, pause }
+
+export struct LyricLine {
+    text: string,
+    /// The text in pieces that light up one after another. None if it can't be split.
+    words: [string],
+    kind: LineKind,
+}
+
 /// Something with a cover that opens or plays: an album, an artist or a song.
 export struct Card {
     key: string,
@@ -144,6 +155,9 @@ export global App {
     in-out property <int> list-search-wanted;
     in-out property <string> list-sort;
     callback narrow-list();
+    /// A playlist in its own order, whose songs can be dragged.
+    in property <bool> list-can-move;
+    callback move-in-list(from: int, to: int);
     callback search(query: string);
     callback show-side(side: Side);
     callback play-list(shuffled: bool);
@@ -295,6 +309,36 @@ export global App {
     callback close-stage();
     callback stir-stage();
     callback toggle-fullscreen();
+
+    // Lyrics
+    in property <LyricsState> lyrics-state;
+    in property <[LyricLine]> lyrics;
+    /// The one being sung, or -1 before the first.
+    in property <int> lyrics-line: -1;
+    /// Milliseconds its words take to light up.
+    in property <float> lyrics-sweep;
+    /// How much of a stretch without singing is over, from 0 to 1.
+    in property <float> lyrics-pause;
+    /// Off while they change.
+    in property <bool> lyrics-shown;
+    in property <string> lyrics-from;
+    in property <bool> lyrics-editing;
+    in-out property <string> lyrics-draft;
+    in-out property <bool> find-lyrics: true;
+    callback seek-lyric(line: int);
+    callback find-on-genius();
+    callback edit-lyrics();
+    callback close-lyrics-editor();
+    callback save-lyrics(text: string);
+    /// They are wrong, so this song shows none.
+    callback refuse-lyrics();
+    callback look-up-lyrics();
+
+    // Newer versions
+    in-out property <bool> find-updates: true;
+    in property <string> update-version;
+    in property <string> update-page;
+    callback open-update();
 
     // Look
     in-out property <image> backdrop-a;

@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import { App, StageArt, StageMode } from "state.slint";
 import { Cover, IconButton } from "widgets.slint";
 import { PlayerBar } from "shell.slint";
+import { Lyrics } from "lyrics.slint";
 
 /// The colours of a cover, slowly turning and drifting through each other.
 component Mist inherits Rectangle {
@@ -130,35 +131,6 @@ export component Stage inherits Rectangle {
     Rectangle { background: @radial-gradient(circle, #00000000 0%, #0000001c 55%, #00000070 100%); }
     Rectangle { y: parent.height * 0.55; height: parent.height * 0.45; background: @linear-gradient(180deg, #00000000 0%, #00000066 100%); }
 
-    // The sound, along the bottom.
-    if App.visualizer: Rectangle {
-        y: root.height - self.height;
-        height: root.height * 0.19;
-        // It would only peek out from behind the player bar.
-        opacity: 0.85 * root.rest;
-        visible: root.rest > 0;
-        Path {
-            width: 100%;
-            height: 100%;
-            viewbox-width: 1000;
-            viewbox-height: 100;
-            fit: fill;
-            commands: App.stage-wave;
-            stroke: root.tint.with-alpha(0.55);
-            stroke-width: 1.5px;
-            fill: @linear-gradient(180deg, root.tint.with-alpha(0.42) 0%, root.tint.with-alpha(0) 100%);
-        }
-        Path {
-            width: 100%;
-            height: 100%;
-            viewbox-width: 1000;
-            viewbox-height: 100;
-            fit: fill;
-            commands: App.stage-wave-low;
-            fill: @linear-gradient(180deg, #ffffff38 0%, #ffffff00 100%);
-        }
-    }
-
     if App.stage-motion: Motes { width: 100%; height: 100%; tint: root.tint; }
 
     Image { width: 100%; height: 100%; source: App.stage-grain; horizontal-tiling: repeat; vertical-tiling: repeat; }
@@ -222,29 +194,43 @@ export component Stage inherits Rectangle {
         }
     }
 
-    if root.aside > 0: Rectangle {
-        x: root.width * 0.52;
-        width: root.width * 0.42;
-        height: root.room;
+    if root.aside > 0: Lyrics {
+        x: root.width * 0.5;
+        y: root.height * 0.04;
+        width: root.width * 0.45;
+        height: root.room - self.y;
         opacity: max(0, root.aside * 2 - 1);
-        VerticalLayout {
-            alignment: center;
-            spacing: 14px;
-            Text {
-                text: "No lyrics yet";
-                color: #ffffffe0;
-                font-family: Theme.display-font;
-                font-size: clamp(root.height * 0.05, 26px, 54px);
-                font-weight: 700;
-                wrap: word-wrap;
-            }
-            Text {
-                text: "They'll show up here, in time with the song.";
-                color: #ffffff80;
-                font-family: Theme.font;
-                font-size: clamp(root.height * 0.022, 14px, 22px);
-                wrap: word-wrap;
-            }
+        tint: root.tint;
+        rest: root.rest;
+        steady: root.height - 108px - self.y;
+    }
+
+    // The sound, along the bottom.
+    if App.visualizer: Rectangle {
+        y: root.height - self.height;
+        height: root.height * 0.19;
+        // It would only peek out from behind the player bar.
+        opacity: 0.85 * root.rest;
+        visible: root.rest > 0;
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 100;
+            fit: fill;
+            commands: App.stage-wave;
+            stroke: root.tint.with-alpha(0.55);
+            stroke-width: 1.5px;
+            fill: @linear-gradient(180deg, root.tint.with-alpha(0.42) 0%, root.tint.with-alpha(0) 100%);
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 100;
+            fit: fill;
+            commands: App.stage-wave-low;
+            fill: @linear-gradient(180deg, #ffffff38 0%, #ffffff00 100%);
         }
     }
 

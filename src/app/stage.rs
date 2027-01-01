@@ -89,6 +89,7 @@ impl App {
             self.draw_frame();
             self.dress_stage();
         }
+        self.want_lyrics();
         self.update_timers();
     }
 
@@ -112,6 +113,7 @@ impl App {
         state.set_stage_a(ui::StageArt::default());
         state.set_stage_b(ui::StageArt::default());
         state.set_stage_grain(Image::default());
+        self.clear_lyrics();
     }
 
     pub(super) fn set_fullscreen(&mut self, on: bool) {
@@ -214,6 +216,7 @@ impl App {
             state.set_stage_artist(artist_name(track).into());
         }
         state.set_stage_text(true);
+        self.want_lyrics();
     }
 
     /// The mouse moved, so the controls come back.
@@ -270,7 +273,9 @@ impl App {
                 self.stir_stage();
             }
         }
-        if self.stage.moved.elapsed() > SLEEP_AFTER && !self.state().get_stage_asleep() {
+        let editing = self.state().get_lyrics_editing();
+        if self.stage.moved.elapsed() > SLEEP_AFTER && !editing && !self.state().get_stage_asleep()
+        {
             self.state().set_stage_asleep(true);
         }
         self.update_timers();
@@ -293,6 +298,7 @@ impl App {
         let speed = if beat > self.stage.pulse { 9.0 } else { 2.6 };
         self.stage.pulse += (beat - self.stage.pulse) * (speed * passed).min(1.0);
 
+        self.follow_lyrics();
         let state = self.ui.global::<ui::App>();
         state.set_stage_time(self.stage.time);
         state.set_stage_pulse(self.stage.pulse);

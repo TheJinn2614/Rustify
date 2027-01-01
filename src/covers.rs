@@ -664,7 +664,7 @@ fn miss_name(name: &str) -> String {
 }
 
 /// FNV-1a, because the standard hasher may change between Rust versions.
-fn hash(bytes: &[u8]) -> u64 {
+pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
         (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3)
     })

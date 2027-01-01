@@ -12,6 +12,7 @@ use crate::ytdlp::{self, Hit};
 
 const DEEZER: &str = "https://api.deezer.com/search";
 const ITUNES: &str = "https://itunes.apple.com/search";
+const LRCLIB: &str = "https://lrclib.net/api/search";
 
 /// Deezer allows 50 requests in 5 seconds, Apple about 20 a minute.
 const DEEZER_PAUSE: Duration = Duration::from_millis(250);
@@ -208,6 +209,64 @@ impl Client {
             .limit(MAX_PICTURE)
             .read_to_vec()?)
     }
+}
+
+/// A song in LRCLIB.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Words {
+    pub track_name: String,
+    pub artist_name: String,
+    /// In seconds.
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub instrumental: bool,
+    pub plain_lyrics: Option<String>,
+    pub synced_lyrics: Option<String>,
+}
+
+/// LRCLIB, the lyrics library. It needs no account.
+pub struct Library {
+    agent: Agent,
+    address: String,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self::at(LRCLIB)
+    }
+}
+
+impl Library {
+    pub(crate) fn at(address: &str) -> Self {
+        // For trying the app out against a stand-in.
+        let address = match std::env::var("RUSTIFY_LYRICS") {
+            Ok(other) if cfg!(debug_assertions) => other,
+            _ => address.into(),
+        };
+        Self {
+            agent: agent(Duration::from_secs(20)),
+            address,
+        }
+    }
+
+    pub fn search(&self, title: &str, artist: &str) -> Result<Vec<Words>> {
+        let fields = [
+            ("track_name", without_brackets(title)),
+            ("artist_name", lead(artist).to_string()),
+        ];
+        let fields = fields.iter().map(|(name, value)| (*name, value.trim()));
+        let request = self.agent.get(&self.address).query_pairs(fields);
+        let text = request.call()?.body_mut().read_to_string()?;
+        serde_json::from_str(&text).context("the lyrics library gave an unexpected answer")
+    }
+}
+
+/// Whether two names are for the same song, and then whether they agree even in what stands in
+/// brackets, such as "(remix)".
+pub fn same_song(title: &str, artist: &str, other_title: &str, other_artist: &str) -> Option<bool> {
+    is_same(title, artist, other_title, other_artist)
+        .then(|| letters(title) == letters(other_title))
 }
 
 /// Waits until `gap` has passed since the last request to the same place.

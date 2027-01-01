@@ -1,12 +1,15 @@
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Song } from "state.slint";
-import { Label, Icon, IconButton, Cover, NowPlaying, PillButton } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, Cover, NowPlaying, PillButton } from "widgets.slint";
 
 export component SongRow inherits Rectangle {
     in property <Song> song;
+    /// Something else takes the mouse, and says whether it is over this row.
+    in property <bool> passive;
+    in property <bool> hovered;
     private property <bool> current: root.song.id == App.current.id;
-    private property <bool> lit: touch.has-hover || cover-touch.has-hover || like.has-hover;
+    private property <bool> lit: root.passive ? root.hovered : touch.has-hover || cover-touch.has-hover || like.has-hover;
     /// The last click was about selecting, so it doesn't play anything.
     private property <bool> selecting;
     private property <bool> wide: root.width > 640px;
@@ -134,6 +137,134 @@ export component SongList inherits Rectangle {
             height: song.id < 0 ? 120px : 58px;
             if song.id >= 0: SongRow { width: parent.width; song: song; }
         }
+    }
+}
+
+/// A playlist whose songs can be dragged. One touch area covers them all, and only the rows on
+/// screen exist, so a drag carries on even when its row scrolls away.
+component MovableList inherits Rectangle {
+    private property <length> row-height: 58px;
+    private property <int> count: App.songs.length - 1;
+    private property <int> first-row: max(0, floor(-view.content-y / root.row-height));
+    private property <length> pointer: touch.mouse-y - view.content-y;
+    private property <int> hovered: touch.has-hover ? root.row-at(root.pointer) : -1;
+    private property <bool> on-cover: touch.mouse-x < 52px;
+    private property <bool> on-like: touch.mouse-x > touch.width - 100px && touch.mouse-x < touch.width - 64px;
+    private property <int> pressed-row: -1;
+    private property <length> grab-y;
+    private property <bool> dragging;
+    private property <bool> selecting;
+    private property <int> gap: clamp(round(root.pointer / root.row-height), 0, root.count);
+    private property <string> section: App.section;
+    changed section => { view.content-y = 0px; root.stop(); }
+
+    pure function row-at(y: length) -> int {
+        y >= 0px && y < root.count * root.row-height ? floor(y / root.row-height) : -1
+    }
+    function scroll-by(distance: length) {
+        view.content-y = clamp(view.content-y + distance, min(0px, view.height - view.content-height), 0px);
+    }
+    function stop() {
+        root.dragging = false;
+        root.pressed-row = -1;
+    }
+
+    clip: true;
+
+    view := ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: root.count * root.row-height + 120px;
+        for slot in ceil(root.height / root.row-height) + 2: slot-row := Rectangle {
+            private property <int> at: root.first-row + slot;
+            x: 0;
+            y: self.at * root.row-height;
+            width: root.width;
+            height: root.row-height;
+            opacity: root.dragging && (root.pressed-row == self.at || (App.songs[root.pressed-row].selected && App.songs[self.at].selected)) ? 0.35 : 1;
+            if slot-row.at < root.count: SongRow {
+                width: parent.width;
+                song: App.songs[slot-row.at];
+                passive: true;
+                hovered: !root.dragging && root.hovered == slot-row.at;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        x: 0;
+        width: parent.width - 14px;
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : root.hovered >= 0 && (root.on-cover || root.on-like) ? MouseCursor.pointer : MouseCursor.default;
+        scroll-event(event) => {
+            root.scroll-by(event.delta-y);
+            accept
+        }
+        double-clicked => {
+            if !root.selecting && !root.on-cover && !root.on-like && root.hovered >= 0 { App.play-index(root.hovered); }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.stop();
+                if event.button == PointerEventButton.left && root.row-at(root.pointer) >= 0 {
+                    root.pressed-row = root.row-at(root.pointer);
+                    root.grab-y = root.pointer - root.pressed-row * root.row-height;
+                    root.selecting = event.modifiers.control || event.modifiers.shift;
+                    // Pressing one of several selected songs may be the start of dragging them all.
+                    if root.selecting || !App.songs[root.pressed-row].selected {
+                        App.click-song(root.pressed-row, event.modifiers.control, event.modifiers.shift);
+                    }
+                    App.song-clicks += 1;
+                } else if event.button == PointerEventButton.right && root.row-at(root.pointer) >= 0 {
+                    App.open-menu("row:" + root.row-at(root.pointer), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                if root.dragging {
+                    App.move-in-list(root.pressed-row, root.gap);
+                } else if root.pressed-row >= 0 && root.row-at(root.pointer) == root.pressed-row && !root.selecting {
+                    if root.on-like {
+                        App.toggle-like(App.songs[root.pressed-row].id);
+                    } else if root.on-cover {
+                        if App.songs[root.pressed-row].id == App.current.id { App.toggle-play(); } else { App.play-index(root.pressed-row); }
+                    } else {
+                        App.click-song(root.pressed-row, false, false);
+                    }
+                }
+                root.stop();
+            } else if event.kind == PointerEventKind.cancel {
+                root.stop();
+            }
+        }
+        moved => {
+            if root.pressed-row >= 0 && abs(self.mouse-y - self.pressed-y) > 6px { root.dragging = true; }
+        }
+    }
+
+    // Scrolls along when a song is dragged to the edge.
+    Timer {
+        interval: 16ms;
+        running: root.dragging && (touch.mouse-y < 44px || touch.mouse-y > root.height - 130px);
+        triggered => { root.scroll-by(touch.mouse-y < 44px ? 11px : -11px); }
+    }
+
+    // Where it will land.
+    if root.dragging: Rectangle {
+        x: 4px;
+        y: view.content-y + root.gap * root.row-height - 3px;
+        width: root.width - 22px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent;
+    }
+
+    if root.dragging: Glass {
+        floating: true;
+        x: 6px;
+        y: clamp(touch.mouse-y - root.grab-y, 0px, root.height - self.height);
+        width: root.width - 26px;
+        height: 54px;
+        border-radius: Theme.small-radius;
+        SongRow { x: 0; y: 0; width: parent.width + 14px; song: App.songs[root.pressed-row]; passive: true; }
     }
 }
 
@@ -291,5 +422,6 @@ export component TracksPage inherits VerticalLayout {
             : App.section == "recent" ? "Songs you listen to will show up here."
             : "No songs here.";
     }
-    if App.songs.length > 0: SongList { }
+    if App.songs.length > 0 && !App.list-can-move: SongList { }
+    if App.songs.length > 0 && App.list-can-move: MovableList { vertical-stretch: 1; }
 }

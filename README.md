@@ -3,7 +3,9 @@
 A lightweight, glassy music player for Windows, written in Rust. It plays the music on your own
 drives, in one small process.
 
-> **Work in progress.** Everything below works, but it is new, so expect bugs and changes. Lyrics, an
+![Lyrics lighting up word by word next to the cover](assets/lyrics.jpg)
+
+> **Work in progress.** Everything below works, but it is new, so expect bugs and changes. An
 > equalizer and crossfade are planned.
 
 ## RAM use
@@ -21,6 +23,7 @@ back to Windows, and takes it again when you open it.
 - Playlists, liked songs, artists, albums and a queue you can rearrange
 - Search and sorting in every list
 - A full-window cover screen that moves with the music
+- Lyrics that follow the song, looked up for you
 - Eleven themes, with sliders for blur, transparency and colour, and Spicetify colour schemes can be imported
 - Missing covers looked up online
 - Search and downloads from SoundCloud and YouTube
@@ -56,10 +59,22 @@ use *Installed apps* in Windows' settings. It asks whether to keep your playlist
 `Ctrl`+click and `Shift`+click select several songs. Right-click a song, playlist, artist or album for
 its menu. Each entry shows the key that picks it, such as `Q` for *Add to queue*.
 
-### Cover screen
+### Cover screen and lyrics
 
-The first button left of the queue button opens it. The controls fade away when the mouse rests. The
-second button opens the lyrics view, which is still empty. A setting keeps the background still.
+![The cover screen](assets/cover-screen.jpg)
+
+The two buttons left of the queue button open the cover screen and the lyrics. The controls fade away
+when the mouse rests. A setting keeps the background still.
+
+Lyrics come from the song's file or an `.lrc` file next to it, and otherwise from
+[LRCLIB](https://lrclib.net), a free library. They are only shown if they surely belong to the song. Click
+a line to jump to it, or scroll to read ahead. If there are none, *Find on Genius* opens the song there, and
+*Paste lyrics* keeps what you copied. Pasted lyrics don't scroll with the song.
+
+### Playlists
+
+Drag songs to reorder them, several at once if you select them first. This works while the playlist is in its
+original order and not being searched.
 
 ### Downloads
 
@@ -88,7 +103,9 @@ makes one to start from, and edits to the active theme show up as soon as the fi
 - Drives are recognised by their serial number, so a changed drive letter doesn't matter.
 - Songs on an unplugged drive stay in the library. Songs whose file was deleted come back if it does.
 - The current and next song are held in RAM, still compressed, so a sleeping drive causes no gaps.
-- Settings, themes, covers and the library live in `%LOCALAPPDATA%\Rustify`.
+- Besides what you ask for, it goes online to look up covers and lyrics, and to see if there is a newer version.
+  Each can be turned off in the settings. It also keeps yt-dlp up to date.
+- Settings, themes, covers, lyrics and the library live in `%LOCALAPPDATA%\Rustify`.
 
 ## Building it yourself
 
@@ -114,6 +131,7 @@ cargo run --release --bin rustify-cli -- play daft punk
 | `src/player.rs`, `src/decoder.rs`, `src/output.rs` | Playback |
 | `src/scanner.rs`, `src/db.rs` | Library |
 | `src/covers.rs`, `src/online.rs` | Covers, from the files or from the internet |
+| `src/lyrics.rs` | Lyrics |
 | `src/stage.rs`, `src/backdrop.rs` | The cover screen's pictures and the blurred background |
 | `src/ytdlp.rs`, `src/download.rs`, `src/remux.rs` | Online search and downloads |
 | `src/tools.rs` | Fetches yt-dlp and Deno |
@@ -122,7 +140,7 @@ cargo run --release --bin rustify-cli -- play daft punk
 | `installer/`, `.github/workflows/` | The setup file, which GitHub builds |
 
 To release a version, set it in `Cargo.toml`, run `cargo check`, describe it in `installer/notes.md`, commit,
-and push a tag such as `v0.6.0`. GitHub then puts the setup file on a draft release.
+and push a tag such as `v0.7.0`. GitHub then puts the setup file on a draft release.
 
 ## License and credits
 

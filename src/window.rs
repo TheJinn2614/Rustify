@@ -16,12 +16,12 @@ use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, GetCursorPos,
     GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, MessageBoxW, PostMessageW,
-    RegisterClassW, SetForegroundWindow, MB_ICONERROR, MB_OK, WINDOW_EX_STYLE, WM_APP, WNDCLASSW,
-    WS_OVERLAPPED,
+    RegisterClassW, SetForegroundWindow, MB_ICONERROR, MB_OK, SW_SHOWNORMAL, WINDOW_EX_STYLE,
+    WM_APP, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::theme::Rgb;
@@ -165,6 +165,14 @@ pub fn keep_screen_on(on: bool) {
         ES_CONTINUOUS
     };
     unsafe { SetThreadExecutionState(wanted) };
+}
+
+/// Opens a web page in the user's browser.
+pub fn open_page(address: &str) {
+    if address.starts_with("https://") {
+        let address = HSTRING::from(address);
+        unsafe { ShellExecuteW(None, w!("open"), &address, None, None, SW_SHOWNORMAL) };
+    }
 }
 
 pub fn show_error(message: &str) {

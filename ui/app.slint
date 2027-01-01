@@ -107,7 +107,15 @@ export component MainWindow inherits Window {
                         search := SearchBox { horizontal-stretch: 20; min-width: 160px; max-width: 480px; left => { keys.focus(); } }
                         Rectangle { horizontal-stretch: 1; }
                         DownloadsButton { y: 3px; }
-                        IconButton { y: 3px; icon: @image-url("icons/sliders-horizontal.svg"); filled: true; active: App.page == Page.settings; label: "Themes & settings"; clicked => { App.open("settings"); } }
+                        IconButton {
+                            y: 3px;
+                            icon: @image-url("icons/sliders-horizontal.svg");
+                            filled: true;
+                            active: App.page == Page.settings;
+                            label: App.update-version != "" ? "Themes & settings. Rustify " + App.update-version + " is out" : "Themes & settings";
+                            clicked => { App.open("settings"); }
+                            if App.update-version != "": Rectangle { x: parent.width - 10px; y: 1px; width: 9px; height: 9px; border-radius: 4.5px; background: Theme.accent; }
+                        }
                     }
                     Rectangle {
                         vertical-stretch: 1;

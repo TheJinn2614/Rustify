@@ -1,0 +1,422 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, LyricLine, LyricsState, LineKind, StageMode } from "state.slint";
+import { Glass, Label, PillButton, IconButton } from "widgets.slint";
+
+/// A line whose words light up one after another.
+component SweepingWords inherits FlexboxLayout {
+    in property <[string]> words;
+    in property <bool> active;
+    /// How bright it is without being sung.
+    in property <float> light;
+    in property <length> size;
+    flex-wrap: wrap;
+    alignment: start;
+    spacing-horizontal: root.size * 0.25;
+    for word[i] in root.words: Rectangle {
+        property <float> lit: root.active ? 1 : 0;
+        animate lit {
+            duration: Theme.animations ? (root.active ? 380ms : 500ms) : 0ms;
+            delay: root.active && Theme.animations ? App.lyrics-sweep * 1ms * i / max(1, root.words.length) : 0ms;
+            easing: ease-out;
+        }
+        width: label.preferred-width;
+        height: label.preferred-height;
+        label := Text {
+            x: 0;
+            y: root.size * (0.05 - 0.05 * parent.lit);
+            text: word;
+            color: white.with-alpha(root.light + (1 - root.light) * parent.lit);
+            font-family: Theme.display-font;
+            font-size: root.size;
+            font-weight: 700;
+        }
+    }
+}
+
+/// One line of timed lyrics. It stays where the layout puts it and only draws itself elsewhere,
+/// which lets every line travel at its own pace.
+component TimedLine inherits Rectangle {
+    in property <LyricLine> line;
+    in property <int> index;
+    in property <length> size;
+    /// How far the whole song has moved up.
+    in property <length> travel;
+    /// How far the user scrolled away from that.
+    in property <length> wander;
+    in property <bool> browsing;
+    in property <length> room;
+    in property <color> tint;
+    out property <bool> active: App.lyrics-line == root.index;
+
+    private property <int> ahead: root.index - App.lyrics-line;
+    private property <bool> pause: root.line.kind == LineKind.pause;
+    private property <bool> backing: root.line.kind == LineKind.backing;
+    private property <length> drift: root.travel;
+    private property <length> shown-y: root.y + root.drift + root.wander;
+    /// Fades out towards the top and bottom.
+    private property <float> edge: clamp(min((root.shown-y + root.size * 0.5) / (root.room * 0.12), (root.room - root.shown-y) / (root.room * 0.24)), 0, 1);
+    private property <float> glow: root.active ? 1 : 0;
+    private property <bool> split: root.line.words.length > 0;
+    /// How bright it is, which for split lines leaves out the word by word part.
+    private property <float> light: root.active && !root.split ? 1
+        : touch.has-hover ? 0.85
+        : root.browsing ? 0.6
+        : root.ahead < 0 ? max(0.16, 0.36 + root.ahead * 0.06)
+        : max(0.2, 0.56 - root.ahead * 0.06);
+    // The further down, the later it sets off, so the lines follow each other like a wave.
+    animate drift {
+        duration: Theme.slow;
+        delay: Theme.animations ? clamp(root.ahead + 1, 0, 7) * 34ms : 0ms;
+        easing: cubic-bezier(0.3, 0.05, 0.1, 1);
+    }
+    animate glow { duration: Theme.slow * 0.7; easing: ease-out; }
+    animate light { duration: Theme.slow * 0.6; easing: ease-out; }
+
+    height: root.pause ? root.size * 1.5 : (root.split ? sweep.preferred-height : words.preferred-height) + root.size * (root.backing ? 0.42 : 0.62);
+
+    Rectangle {
+        y: root.drift + root.wander;
+        width: 100%;
+        height: 100%;
+        visible: root.edge > 0;
+        opacity: root.edge;
+
+        Rectangle {
+            x: -14px;
+            width: parent.width + 14px;
+            border-radius: 14px;
+            background: white.with-alpha(0.07);
+            opacity: touch.has-hover && !root.pause ? 1 : 0;
+            animate opacity { duration: Theme.quick; }
+        }
+
+        // Light that the line being sung gives off.
+        Rectangle {
+            x: 0;
+            width: parent.width;
+            height: self.width;
+            visible: root.glow > 0 && !root.pause;
+            opacity: root.glow * (0.45 + 0.55 * App.stage-pulse);
+            // Ends before the edges, which would show otherwise.
+            background: @radial-gradient(circle, root.tint.with-alpha(0.3) 0%, root.tint.with-alpha(0.19) 20%, root.tint.with-alpha(0.06) 45%, root.tint.with-alpha(0) 66%);
+        }
+
+        sweep := SweepingWords {
+            x: 0;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * 0.94;
+            height: self.preferred-height;
+            visible: root.split;
+            words: root.line.words;
+            active: root.active;
+            light: root.light;
+            size: root.backing ? root.size * 0.66 : root.size;
+            transform-origin: { x: 0px, y: self.height / 2 };
+            transform-scale: 0.93 + 0.07 * root.glow + 0.014 * root.glow * App.stage-pulse;
+        }
+
+        words := Text {
+            x: 0;
+            width: parent.width * 0.94;
+            visible: !root.pause && !root.split;
+            text: root.line.text;
+            color: root.backing ? white.with-alpha(root.light * 0.8) : white.with-alpha(root.light);
+            font-family: Theme.display-font;
+            font-size: root.backing ? root.size * 0.66 : root.size;
+            font-weight: 700;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            transform-origin: { x: 0px, y: self.height / 2 };
+            transform-scale: 0.93 + 0.07 * root.glow + 0.014 * root.glow * App.stage-pulse;
+        }
+
+        // Three dots that fill up until the singing goes on.
+        if root.pause: Rectangle {
+            opacity: root.glow;
+            for dot in 3: Rectangle {
+                property <float> full: clamp(App.lyrics-pause * 3 - dot, 0, 1);
+                property <float> swell: (0.86 + 0.14 * sin(App.stage-time * 120deg - dot * 40deg)) * clamp((1 - App.lyrics-pause) * 14, 0, 1);
+                x: root.size * (0.2 + dot * 0.58) - self.width / 2;
+                width: root.size * 0.34 * self.swell;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: root.tint.mix(white, 1 - self.full).with-alpha(0.25 + 0.75 * self.full);
+            }
+        }
+
+        touch := TouchArea {
+            enabled: !root.pause && root.edge > 0.2;
+            mouse-cursor: App.stage-asleep ? MouseCursor.none : MouseCursor.pointer;
+            clicked => { App.seek-lyric(root.index); }
+        }
+    }
+}
+
+component TimedLyrics inherits Rectangle {
+    in property <length> size;
+    in property <color> tint;
+    private property <length> target;
+    private property <length> wander;
+    private property <bool> browsing;
+    private property <int> quiet;
+    private property <int> line: App.lyrics-line;
+    private property <length> blur: root.browsing || !Theme.frosted ? 0px : root.size * 0.021;
+    animate wander { duration: root.browsing ? Theme.quick * 0.7 : Theme.slow; easing: ease-out; }
+    animate blur { duration: Theme.slow * 0.5; }
+
+    clip: true;
+    changed line => { if self.line < 0 { self.target = 0px; } }
+
+    TouchArea {
+        mouse-cursor: App.stage-asleep ? MouseCursor.none : MouseCursor.default;
+        double-clicked => { App.toggle-fullscreen(); }
+        scroll-event(event) => {
+            root.browsing = true;
+            root.quiet = 0;
+            root.wander = clamp(root.wander + event.delta-y * 1.4, root.target - list.preferred-height, root.target);
+            accept
+        }
+
+        list := VerticalLayout {
+            x: 16px;
+            y: 0;
+            width: root.width - 16px;
+            height: self.preferred-height;
+            alignment: start;
+            for line[i] in App.lyrics: item := TimedLine {
+                function aim() {
+                    if self.active { root.target = self.y + self.height / 2; }
+                }
+                line: line;
+                index: i;
+                size: root.size;
+                tint: root.tint;
+                travel: root.height * 0.38 - root.target;
+                wander: root.wander;
+                browsing: root.browsing;
+                room: root.height;
+                init => { self.aim(); }
+                changed active => { self.aim(); }
+                // The window was resized.
+                changed y => { self.aim(); }
+            }
+        }
+
+    }
+
+    // Goes back to the song a moment after the last scroll.
+    Timer {
+        interval: 500ms;
+        running: root.browsing;
+        triggered => {
+            root.quiet += 1;
+            if root.quiet > 6 {
+                root.browsing = false;
+                root.wander = 0px;
+            }
+        }
+    }
+
+    // Like looking through a lens: the further from the line being sung, the less sharp.
+    if root.blur > 0px: Rectangle { x: 0; y: 0; width: parent.width; height: parent.height * 0.38 - root.size * 2.1; backdrop-blur: root.blur * 1.6; }
+    if root.blur > 0px: Rectangle { x: 0; y: parent.height * 0.38 + root.size * 3.4; width: parent.width; height: parent.height - self.y; backdrop-blur: root.blur * 1.3; }
+    if root.blur > 0px: Rectangle { x: 0; y: parent.height * 0.38 + root.size * 5.4; width: parent.width; height: max(0px, parent.height - self.y); backdrop-blur: root.blur * 2.2; }
+}
+
+/// Lyrics without times, which the user scrolls.
+component PlainLyrics inherits Rectangle {
+    in property <length> size;
+    in property <color> tint;
+    clip: true;
+    view := Flickable {
+        interactive: false;
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: max(self.height, list.preferred-height);
+        list := VerticalLayout {
+            x: 0;
+            y: 0;
+            padding-top: root.height * 0.14;
+            padding-bottom: root.height * 0.24;
+            alignment: start;
+            for line in App.lyrics: item := Rectangle {
+                property <length> shown-y: self.y + view.content-y;
+                property <bool> heading: line.kind == LineKind.heading;
+                height: line.text == "" ? root.size * 0.5 : words.preferred-height + root.size * (self.heading ? 0.3 : 0.16);
+                opacity: clamp(min((self.shown-y + self.height) / (root.height * 0.13), (root.height - self.shown-y) / (root.height * 0.2)), 0, 1);
+                visible: self.opacity > 0;
+                words := Text {
+                    x: 0;
+                    width: parent.width * 0.96;
+                    text: line.text;
+                    color: item.heading ? root.tint.mix(white, 0.55) : white.with-alpha(line.kind == LineKind.backing ? 0.62 : 0.94);
+                    font-family: Theme.display-font;
+                    font-size: root.size * (item.heading ? 0.34 : line.kind == LineKind.backing ? 0.5 : 0.62);
+                    font-weight: 700;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component Message inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    in property <length> size;
+    alignment: center;
+    spacing: root.size * 0.34;
+    Text {
+        text: root.title;
+        color: white.with-alpha(0.92);
+        font-family: Theme.display-font;
+        font-size: root.size;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    if root.note != "": Text {
+        text: root.note;
+        color: white.with-alpha(0.56);
+        font-family: Theme.font;
+        font-size: clamp(root.size * 0.42, 14px, 21px);
+        wrap: word-wrap;
+    }
+    @children
+}
+
+component Editor inherits Glass {
+    floating: true;
+    background: #0c0c14c8;
+    border-radius: 22px;
+    TouchArea { }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        HorizontalLayout {
+            height: 32px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Label { text: "Lyrics"; font-family: Theme.display-font; font-size: 18px; font-weight: 700; color: white; }
+                Label { text: App.current.title; font-size: 12px; color: white.with-alpha(0.55); }
+            }
+            IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.close-lyrics-editor(); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 13px;
+            background: white.with-alpha(0.05);
+            border-width: 1px;
+            border-color: white.with-alpha(edit.has-focus ? 0.2 : 0.08);
+            clip: true;
+            TouchArea { mouse-cursor: text; clicked => { edit.focus(); } }
+            if App.lyrics-draft == "": Label { x: 16px; y: 14px; text: "Paste the lyrics here"; font-size: 15px; color: white.with-alpha(0.35); }
+            page := ScrollView {
+                x: 16px;
+                y: 1px;
+                width: parent.width - 20px;
+                height: parent.height - 2px;
+                content-width: self.width;
+                content-height: max(self.height, edit.preferred-height + 30px);
+                edit := TextInput {
+                    x: 0;
+                    y: 13px;
+                    width: page.width - 16px;
+                    height: max(self.preferred-height, page.height - 30px);
+                    text <=> App.lyrics-draft;
+                    single-line: false;
+                    wrap: word-wrap;
+                    color: white.with-alpha(0.92);
+                    font-family: Theme.font;
+                    font-size: 15px;
+                    selection-background-color: white.with-alpha(0.28);
+                    selection-foreground-color: white;
+                    // Keeps what is being typed in view.
+                    cursor-position-changed(at) => {
+                        page.content-y = clamp(page.content-y, page.height - at.y - 50px, -at.y);
+                        page.content-y = clamp(page.content-y, page.height - page.content-height, 0px);
+                    }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            App.close-lyrics-editor();
+                            return accept;
+                        }
+                        reject
+                    }
+                    init => {
+                        self.focus();
+                        if App.lyrics-draft == "" { self.paste(); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 10px;
+            PillButton { text: "Cancel"; clicked => { App.close-lyrics-editor(); } }
+            PillButton { text: "Save"; selected: true; clicked => { App.save-lyrics(App.lyrics-draft); } }
+        }
+    }
+}
+
+export component Lyrics inherits Rectangle {
+    in property <color> tint;
+    /// From 0 to 1 as the controls fade away.
+    in property <float> rest;
+    /// The height with the controls there, so buttons don't move when they come and go.
+    in property <length> steady;
+    private property <length> size: clamp(min(root.width * 0.088, root.height * 0.072), 25px, 76px);
+    private property <LyricsState> state: App.lyrics-state;
+    private property <bool> has-words: root.state == LyricsState.timed || root.state == LyricsState.plain;
+    private property <float> shown: App.lyrics-shown && App.stage-text ? 1 : 0;
+    animate shown { duration: App.lyrics-shown && App.stage-text ? Theme.slow * 0.8 : Theme.quick * 1.6; easing: ease-in-out; }
+
+    if !App.lyrics-editing: Rectangle {
+        opacity: root.shown;
+        if root.state == LyricsState.timed: TimedLyrics { x: -16px; width: parent.width + 16px; height: 100%; size: root.size; tint: root.tint; }
+        if root.state == LyricsState.plain: PlainLyrics { width: 100%; height: 100%; size: root.size; tint: root.tint; }
+        if root.state == LyricsState.looking: Message { y: 0; width: 100%; height: root.steady; size: root.size * 0.8; title: "Looking for the words"; }
+        if root.state == LyricsState.instrumental: Message { y: 0; width: 100%; height: root.steady; size: root.size; title: "Instrumental"; note: "Nothing to sing along to, just listen."; }
+        if root.state == LyricsState.none || root.state == LyricsState.unreachable: Message {
+            y: 0;
+            width: 100%;
+            height: root.steady;
+            size: root.size;
+            title: root.state == LyricsState.none ? "No lyrics for this one" : "Couldn't look them up";
+            note: root.state == LyricsState.none ? "Copy them from Genius and paste them here. Rustify keeps them for next time." : "The lyrics library didn't answer. Are you online?";
+            Rectangle { height: 2px; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                PillButton { text: "Find on Genius"; icon: @image-url("icons/external-link.svg"); selected: true; clicked => { App.find-on-genius(); } }
+                PillButton { text: "Paste lyrics"; icon: @image-url("icons/clipboard.svg"); clicked => { App.edit-lyrics(); } }
+                IconButton { filled: true; icon: @image-url("icons/rotate-cw.svg"); icon-size: 16px; label: "Look again"; clicked => { App.look-up-lyrics(); } }
+            }
+        }
+    }
+
+    // Where they are from, and ways to put them right.
+    if root.has-words && !App.lyrics-editing && root.rest < 1: HorizontalLayout {
+        x: 0;
+        y: root.height - 32px;
+        height: 32px;
+        alignment: start;
+        spacing: 6px;
+        opacity: (1 - root.rest) * root.shown;
+        Label { text: App.lyrics-from; font-size: 12px; color: white.with-alpha(0.5); }
+        Rectangle { width: 4px; }
+        IconButton { width: 32px; height: 32px; icon: @image-url("icons/pencil.svg"); icon-size: 15px; label: "Edit these lyrics"; clicked => { App.edit-lyrics(); } }
+        IconButton { width: 32px; height: 32px; icon: @image-url("icons/search-x.svg"); icon-size: 15px; label: "These are wrong, take them away"; clicked => { App.refuse-lyrics(); } }
+    }
+
+    if App.lyrics-editing: Editor {
+        x: 0;
+        y: root.steady * 0.06;
+        width: min(root.width, 620px);
+        height: root.steady * 0.9;
+    }
+}
