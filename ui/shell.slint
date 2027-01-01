@@ -344,6 +344,17 @@ export component Sidebar inherits Glass {
         padding: 12px;
         padding-top: 14px;
         spacing: 3px;
+        HorizontalLayout {
+            height: 40px;
+            padding-left: 11px;
+            padding-bottom: 10px;
+            spacing: 11px;
+            VerticalLayout {
+                alignment: center;
+                Icon { source: @image-url("icons/logo.svg"); size: 21px; tint: Theme.accent; }
+            }
+            Label { text: "Rustify"; font-family: Theme.display-font; font-size: 17px; font-weight: 700; }
+        }
         NavItem { icon: @image-url("icons/house.svg"); text: "Home"; section: "home"; }
         NavItem { icon: @image-url("icons/music.svg"); text: "All songs"; section: "songs"; }
         NavItem { icon: @image-url("icons/heart.svg"); text: "Liked Songs"; section: "liked"; }
@@ -544,48 +555,6 @@ export component PlayerBar inherits Glass {
                 alignment: center;
                 width: min(104px, root.width * 0.12);
                 Bar { label: "Volume"; value: App.volume; moved(value) => { App.set-volume(value); } }
-            }
-        }
-    }
-}
-
-export component QueuePanel inherits Glass {
-    floating: true;
-    VerticalLayout {
-        padding: 16px;
-        padding-right: 8px;
-        spacing: 10px;
-        HorizontalLayout {
-            height: 32px;
-            padding-right: 6px;
-            Label { text: "Up next"; font-family: Theme.display-font; font-size: 18px; font-weight: 700; }
-            IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.queue-open = false; } }
-        }
-        if App.queue.length == 0: Label { text: "Nothing queued"; color: Theme.muted; vertical-stretch: 1; vertical-alignment: top; }
-        if App.queue.length > 0: ListView {
-            vertical-stretch: 1;
-            for song in App.queue: Rectangle {
-                height: 52px;
-                Rectangle {
-                    x: 0;
-                    width: parent.width - 10px;
-                    height: 50px;
-                    border-radius: Theme.small-radius;
-                    background: touch.has-hover ? Theme.fill-hover : transparent;
-                    animate background { duration: Theme.quick; }
-                    touch := MenuTouch { key: "track:" + song.id; clicked => { App.jump-to(song.index); } }
-                    HorizontalLayout {
-                        padding: 6px;
-                        spacing: 11px;
-                        Cover { width: 38px; source: song.cover; seed: song.id * 47; }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-                            Label { text: song.title; font-weight: 600; }
-                            Label { text: song.artist; font-size: 12px; color: Theme.muted; }
-                        }
-                    }
-                }
             }
         }
     }

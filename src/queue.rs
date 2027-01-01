@@ -10,6 +10,10 @@ pub struct Queue {
     queued: usize,
     /// Length of the original list. Higher indexes were queued by hand.
     listed: usize,
+    /// What is left of the original list, in its order, without what the user took out.
+    list: Vec<usize>,
+    /// The user emptied it, so it ends instead of starting over.
+    cleared: bool,
     /// The last track played from the original list, to carry on from after queued ones.
     anchor: usize,
 }
@@ -23,6 +27,8 @@ impl Queue {
             shuffled,
             queued: 0,
             listed: len,
+            list: (0..len).collect(),
+            cleared: false,
             anchor: 0,
         };
         if shuffled && start.is_some() && len > 0 {
@@ -46,13 +52,63 @@ impl Queue {
         self.order.get(self.at + 1).copied()
     }
 
+    /// Where to start over when repeating.
     pub fn first(&self) -> Option<usize> {
-        self.order.first().copied()
+        self.order.first().copied().filter(|_| !self.cleared)
     }
 
     /// What plays after the current track.
     pub fn upcoming(&self) -> &[usize] {
         self.order.get(self.at + 1..).unwrap_or_default()
+    }
+
+    /// How many of the upcoming tracks were queued by hand. They come first.
+    pub fn queued(&self) -> usize {
+        self.queued
+    }
+
+    pub fn is_queued_by_hand(&self, track: usize) -> bool {
+        track >= self.listed
+    }
+
+    /// Takes everything after the current track out.
+    pub fn clear(&mut self) {
+        self.order.truncate(self.at + 1);
+        self.queued = 0;
+        self.list.clear();
+        self.cleared = true;
+    }
+
+    /// Takes an upcoming track out.
+    pub fn remove(&mut self, track: usize) {
+        if let Some(place) = self.upcoming().iter().position(|&t| t == track) {
+            self.order.remove(self.at + 1 + place);
+            self.list.retain(|&t| t != track);
+            if place < self.queued {
+                self.queued -= 1;
+            }
+        }
+    }
+
+    /// Moves an upcoming track to just after another, or to the front of its part without one.
+    /// `queued` says whether it lands among those queued by hand or in the rest of the list.
+    pub fn move_after(&mut self, track: usize, after: Option<usize>, queued: bool) {
+        let Some(from) = self.upcoming().iter().position(|&t| t == track) else {
+            return;
+        };
+        self.order.remove(self.at + 1 + from);
+        if from < self.queued {
+            self.queued -= 1;
+        }
+        let after = after.and_then(|after| self.upcoming().iter().position(|&t| t == after));
+        let to = after.map_or(0, |place| place + 1);
+        let to = if queued {
+            self.queued += 1;
+            to.min(self.queued - 1)
+        } else {
+            to.max(self.queued)
+        };
+        self.order.insert(self.at + 1 + to, track);
     }
 
     /// Adds a track that was just appended to the list, right after the current one.
@@ -79,9 +135,14 @@ impl Queue {
                 self.queued = self.queued.saturating_sub(at - self.at);
             } else if self.queued > 0 {
                 self.queued += self.at - at;
+            } else {
+                // Going back to before one queued by hand puts it back in the queue.
+                let passed = &self.order[at + 1..=self.at];
+                let last = passed.iter().rposition(|&t| t >= self.listed);
+                self.queued = last.map_or(0, |last| last + 1);
             }
             self.at = at;
-            if track < self.listed {
+            if !self.is_queued_by_hand(track) {
                 self.anchor = track;
             }
         }
@@ -91,17 +152,23 @@ impl Queue {
     /// those in random order. Turning it off returns to the original order.
     pub fn set_shuffled(&mut self, shuffled: bool) {
         let current = self.current();
-        let queued: Vec<usize> = self.upcoming().iter().take(self.queued).copied().collect();
+        let (front, rest) = self.upcoming().split_at(self.queued);
+        let by_hand = rest.iter().filter(|&&t| self.is_queued_by_hand(t));
+        let queued: Vec<usize> = front.iter().chain(by_hand).copied().collect();
+        self.queued = queued.len();
         self.shuffled = shuffled;
         // Songs queued by hand that already played don't come back.
-        self.order = (0..self.listed).filter(|&track| track != current).collect();
+        let others = self.list.iter().copied();
+        self.order = others
+            .filter(|track| *track != current && !queued.contains(track))
+            .collect();
         self.at = if shuffled {
             shuffle(&mut self.order);
             0
-        } else if current < self.listed {
-            current
+        } else if self.is_queued_by_hand(current) {
+            self.order.partition_point(|&track| track <= self.anchor)
         } else {
-            self.anchor + 1
+            self.order.partition_point(|&track| track < current)
         };
         self.order.insert(self.at, current);
         self.order.splice(self.at + 1..self.at + 1, queued);
@@ -145,6 +212,57 @@ mod tests {
         queue.set_shuffled(false);
         assert_eq!(queue.current(), current);
         assert!(queue.order.is_sorted());
+    }
+
+    #[test]
+    fn can_be_rearranged_and_cleared() {
+        let mut queue = Queue::new(6, Some(1), false);
+        queue.insert_queued(6);
+        queue.insert_queued(7);
+        assert_eq!(
+            (queue.upcoming(), queue.queued()),
+            (&[6, 7, 2, 3, 4, 5][..], 2)
+        );
+
+        queue.move_after(5, Some(2), false);
+        assert_eq!(queue.upcoming(), [6, 7, 2, 5, 3, 4]);
+        queue.move_after(3, None, true);
+        assert_eq!(
+            (queue.upcoming(), queue.queued()),
+            (&[3, 6, 7, 2, 5, 4][..], 3)
+        );
+        queue.move_after(6, None, false);
+        assert_eq!(
+            (queue.upcoming(), queue.queued()),
+            (&[3, 7, 6, 2, 5, 4][..], 2)
+        );
+        queue.move_after(6, Some(4), false);
+        assert_eq!(queue.upcoming(), [3, 7, 2, 5, 4, 6]);
+
+        queue.remove(7);
+        queue.remove(2);
+        assert_eq!((queue.upcoming(), queue.queued()), (&[3, 5, 4, 6][..], 1));
+        // Back in order, with nothing twice, lost or returned from the dead.
+        queue.set_shuffled(true);
+        queue.set_shuffled(false);
+        assert_eq!((queue.upcoming(), queue.queued()), (&[3, 6, 4, 5][..], 2));
+
+        queue.clear();
+        assert_eq!((queue.next(), queue.first()), (None, None));
+        queue.set_shuffled(true);
+        assert_eq!((queue.current(), queue.upcoming().len()), (1, 0));
+        queue.insert_queued(8);
+        assert_eq!(queue.next(), Some(8));
+    }
+
+    #[test]
+    fn going_back_before_a_queued_track_keeps_it_queued() {
+        let mut queue = Queue::new(3, Some(0), false);
+        queue.insert_queued(3);
+        queue.set_current(3);
+        assert_eq!(queue.queued(), 0);
+        queue.set_current(0);
+        assert_eq!((queue.upcoming(), queue.queued()), (&[3, 1, 2][..], 1));
     }
 
     #[test]

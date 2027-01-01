@@ -242,10 +242,14 @@ export component HomePage inherits ScrollView {
         Hero { }
 
         if App.empty: Glass {
-            height: 170px;
+            height: 250px;
             VerticalLayout {
                 alignment: center;
                 spacing: 12px;
+                HorizontalLayout {
+                    alignment: center;
+                    Icon { source: @image-url("icons/logo.svg"); size: 64px; tint: Theme.accent; }
+                }
                 Label { text: App.scanning ? "Scanning your music..." : "Your library is empty"; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
                 Label { text: "Add the folder your music is in to get started."; color: Theme.muted; horizontal-alignment: center; }
                 HorizontalLayout {

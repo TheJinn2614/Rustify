@@ -183,6 +183,32 @@ pub fn built_in() -> Vec<(String, Theme)> {
             look,
         ),
         theme(
+            "Ruby",
+            ["#7a0f22", "#a3142e", "#3d0715"],
+            "#1c0409",
+            "#fff1f2",
+            "#ff7f8b",
+            Look {
+                saturation: 0.6,
+                strength: 0.12,
+                song_accent: false,
+                ..look
+            },
+        ),
+        theme(
+            "Garnet",
+            ["#2b0a14", "#43101f", "#12050a"],
+            "#080204",
+            "#fbeff1",
+            "#e58a98",
+            Look {
+                strength: 0.06,
+                brightness: 0.45,
+                song_accent: false,
+                ..look
+            },
+        ),
+        theme(
             "Ocean",
             ["#0b2f5c", "#0f4c81", "#08213f"],
             "#041226",

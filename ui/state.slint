@@ -137,6 +137,12 @@ export global App {
     in-out property <RepeatMode> repeat;
     in-out property <float> volume: 0.8;
     in-out property <[Song]> queue;
+    /// How many songs at the start of the queue were added by hand.
+    in-out property <int> queued;
+    /// The name of the list the rest comes from.
+    in-out property <string> queue-source;
+    /// Goes up whenever the queue changes.
+    in-out property <int> queue-version;
     in-out property <[float]> levels;
     callback toggle-play();
     callback next();
@@ -148,6 +154,10 @@ export global App {
     callback toggle-shuffle();
     callback cycle-repeat();
     callback jump-to(index: int);
+    callback dequeue(index: int);
+    /// Moves a row into the gap above row `to`. `queued` says which part it lands in.
+    callback move-in-queue(from: int, to: int, queued: bool);
+    callback clear-queue();
 
     // Look
     in-out property <image> backdrop-a;
@@ -182,6 +192,7 @@ export global App {
     in-out property <bool> find-covers;
     in-out property <bool> has-ytdlp;
     in-out property <string> memory;
+    in-out property <string> version;
     in-out property <string> toast;
     callback add-folder();
     callback rescan();

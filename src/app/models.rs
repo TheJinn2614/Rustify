@@ -144,17 +144,24 @@ impl SongModel {
         }
     }
 
-    pub fn set(&self, tracks: Arc<Vec<Track>>, rows: Vec<usize>) {
+    /// Returns whether the list is different now.
+    pub fn set(&self, tracks: Arc<Vec<Track>>, rows: Vec<usize>) -> bool {
         if Arc::ptr_eq(&self.tracks.borrow(), &tracks) && *self.rows.borrow() == rows {
-            return;
+            return false;
         }
         self.tracks.replace(tracks);
         self.rows.replace(rows);
         self.notify.reset();
+        true
     }
 
     pub fn indexes(&self) -> Vec<usize> {
         self.rows.borrow().clone()
+    }
+
+    /// The song with this index in the underlying list, whichever row it is in.
+    pub fn track_at(&self, index: usize) -> Option<Track> {
+        self.tracks.borrow().get(index).cloned()
     }
 
     /// Swaps in a list where only this track differs, keeping the scroll position.

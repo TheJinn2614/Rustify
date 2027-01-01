@@ -43,6 +43,17 @@ pub enum Command {
         tracks: Vec<Track>,
         next: bool,
     },
+    /// Takes an upcoming track out, by its index in the queue's track list.
+    Dequeue(usize),
+    /// Moves an upcoming track to just after another, or to the front of its part without one.
+    Move {
+        track: usize,
+        after: Option<usize>,
+        /// Whether it lands among those queued by hand.
+        queued: bool,
+    },
+    /// Takes out everything after the current track.
+    ClearQueue,
     /// Jumps to a track by its index in the queue's track list.
     JumpTo(usize),
     TogglePause,
@@ -86,6 +97,8 @@ pub struct Status {
     pub position: Duration,
     /// Indexes of the tracks that play next.
     pub upcoming: Arc<Vec<usize>>,
+    /// How many of those were queued by hand. They come first.
+    pub queued: usize,
     pub shuffled: bool,
     pub repeat: Repeat,
     pub volume: u8,
@@ -114,6 +127,7 @@ impl Player {
             track: 0,
             position: Duration::ZERO,
             upcoming: Arc::default(),
+            queued: 0,
             shuffled: false,
             repeat: Repeat::Off,
             volume,
@@ -326,6 +340,25 @@ impl Engine {
                     self.go_to(track, position);
                 }
             }
+            Command::Dequeue(gone) => {
+                self.queue.set_current(track);
+                self.queue.remove(gone);
+                self.requeued(track, position);
+            }
+            Command::Move {
+                track: moved,
+                after,
+                queued,
+            } => {
+                self.queue.set_current(track);
+                self.queue.move_after(moved, after, queued);
+                self.requeued(track, position);
+            }
+            Command::ClearQueue => {
+                self.queue.set_current(track);
+                self.queue.clear();
+                self.requeued(track, position);
+            }
             Command::JumpTo(target) => {
                 if target < self.tracks.len() {
                     self.go_to(target, Duration::ZERO);
@@ -338,9 +371,10 @@ impl Engine {
                     self.command(Command::TogglePause);
                 }
             }
-            // At the end of the queue, play starts the last track again.
+            // At the end of the queue, play moves on if something was added, or else starts the
+            // last track again.
             Command::TogglePause if self.finished && self.deck.is_none() => {
-                self.go_to(track, Duration::ZERO);
+                self.go_to(self.queue.next().unwrap_or(track), Duration::ZERO);
                 self.unpause();
             }
             Command::TogglePause => {
@@ -441,6 +475,14 @@ impl Engine {
             let first = self.queue.first();
             first.filter(|_| self.repeat != Repeat::Off)
         })
+    }
+
+    /// The next track may already be decoding. If it's no longer next, this drops it.
+    fn requeued(&mut self, track: usize, position: Duration) {
+        let moved_on = self.deck.as_ref().is_none_or(|deck| deck.track != track);
+        if moved_on && !self.finished {
+            self.go_to(track, position);
+        }
     }
 
     /// Drops what is queued and plays `track` from `position`.
@@ -730,6 +772,11 @@ impl Engine {
             rest if self.tracks.is_empty() || self.queue.current() == track => rest.to_vec(),
             rest => [&[self.queue.current()], rest].concat(),
         };
+        let hidden = upcoming.len() - self.queue.upcoming().len();
+        let queued = match self.queue.queued() {
+            0 if hidden == 0 || !self.queue.is_queued_by_hand(self.queue.current()) => 0,
+            queued => queued + hidden,
+        };
         let changed = std::mem::take(&mut self.jumped)
             || status.state != state
             || status.track != track
@@ -737,6 +784,7 @@ impl Engine {
             || status.repeat != self.repeat
             || status.volume != self.volume
             || *status.upcoming != upcoming
+            || status.queued != queued
             || !Arc::ptr_eq(&status.tracks, &self.tracks)
             || !status.messages.is_empty();
         status.state = state;
@@ -745,6 +793,7 @@ impl Engine {
         if changed {
             status.tracks = self.tracks.clone();
             status.upcoming = Arc::new(upcoming);
+            status.queued = queued;
             status.shuffled = self.queue.is_shuffled();
             status.repeat = self.repeat;
             status.volume = self.volume;

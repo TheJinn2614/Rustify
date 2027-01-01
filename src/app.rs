@@ -109,6 +109,8 @@ struct Menu {
     target: String,
     /// Set for a song in the open list, which then plays from there.
     row: Option<usize>,
+    /// Set for a song in the queue: its index in the player's track list.
+    queue_index: Option<usize>,
     /// What it is about, as track IDs.
     songs: Vec<i64>,
     entries: Vec<ui::MenuEntry>,
@@ -149,6 +151,8 @@ struct App {
     history: Vec<String>,
     history_at: usize,
     current: Option<Track>,
+    /// The name of the list that is playing, such as a playlist's.
+    source: String,
     /// Whether the current song was already counted as played.
     counted: bool,
     volume_before_mute: u8,
@@ -208,6 +212,7 @@ impl App {
             history: vec!["home".into()],
             history_at: 0,
             current: None,
+            source: String::new(),
             counted: false,
             volume_before_mute: settings.volume.max(10),
             visualizer: Visualizer::new(),
@@ -239,6 +244,7 @@ impl App {
         state.set_recent(ModelRc::from(self.recent_cards.clone()));
         state.set_albums(ModelRc::from(self.album_cards.clone()));
         state.set_levels(self.visualizer.model());
+        state.set_version(env!("CARGO_PKG_VERSION").into());
         state.set_greeting(greeting(window::local_hour()).into());
         state.set_volume(self.settings.volume as f32 / 100.0);
         state.set_visualizer(self.settings.visualizer);
@@ -269,7 +275,7 @@ impl App {
         if let Some(last) = last {
             let all = self.catalogue.tracks_for("songs");
             let start = all.iter().position(|&index| index == last);
-            self.play(all, start, self.settings.shuffled, true);
+            self.play("All songs", all, start, self.settings.shuffled, true);
         }
         if !self.library.roots().unwrap_or_default().is_empty() {
             self.scan(None, true);
@@ -319,11 +325,12 @@ impl App {
 
             on_play_list(shuffled) => |app, shuffled: bool| {
                 let tracks = app.songs.indexes();
-                app.play(tracks, (!shuffled).then_some(0), shuffled, false);
+                app.play(&app.open_title(), tracks, (!shuffled).then_some(0), shuffled, false);
             };
             on_play_index(row) => |app, row: i32| {
                 let tracks = app.songs.indexes();
-                app.play(tracks, Some(row as usize), app.settings.shuffled, false);
+                let shuffled = app.settings.shuffled;
+                app.play(&app.open_title(), tracks, Some(row as usize), shuffled, false);
             };
             on_play_card(key) => |app, key: slint::SharedString| app.play_card(&key);
             on_toggle_like(id) => |app, id: i32| app.toggle_like(id as i64);
@@ -380,6 +387,11 @@ impl App {
                 app.save_soon();
             };
             on_jump_to(index) => |app, index: i32| app.player.send(Command::JumpTo(index as usize));
+            on_dequeue(index) => |app, index: i32| app.player.send(Command::Dequeue(index as usize));
+            on_move_in_queue(from, to, queued) => |app, from: i32, to: i32, queued: bool| {
+                app.move_in_queue(from as usize, to as usize, queued);
+            };
+            on_clear_queue() => |app| app.player.send(Command::ClearQueue);
 
             on_pick_theme(id) => |app, id: slint::SharedString| {
                 app.use_theme(&id);
@@ -511,14 +523,18 @@ impl App {
         &self.history[self.history_at]
     }
 
-    fn show_list(&mut self, section: &str) {
-        let indexes = if section == "search" {
-            self.catalogue.search(&self.state().get_query())
-        } else {
-            self.catalogue.tracks_for(section)
-        };
+    /// The name of the open list.
+    fn open_title(&self) -> String {
+        match self.section() {
+            "home" => "All songs".into(),
+            section => self.title_of(section).0,
+        }
+    }
+
+    /// A list's name, and that of its icon.
+    fn title_of(&self, section: &str) -> (String, &'static str) {
         let tracks = self.catalogue.tracks();
-        let (title, icon) = match section.split_once(':') {
+        match section.split_once(':') {
             Some(("artist", name)) => (name.to_string(), "artist"),
             Some(("playlist", _)) => {
                 let playlist = playlist_id(section).and_then(|id| self.catalogue.playlist(id));
@@ -528,7 +544,8 @@ impl App {
                 )
             }
             Some(("album", _)) => {
-                let album = indexes.first().and_then(|&i| tracks[i].album.clone());
+                let album = self.catalogue.tracks_for(section);
+                let album = album.first().and_then(|&i| tracks[i].album.clone());
                 (album.unwrap_or_default(), "album")
             }
             _ => match section {
@@ -537,7 +554,17 @@ impl App {
                 "search" => ("Results".into(), "songs"),
                 _ => ("All songs".into(), "songs"),
             },
+        }
+    }
+
+    fn show_list(&mut self, section: &str) {
+        let indexes = if section == "search" {
+            self.catalogue.search(&self.state().get_query())
+        } else {
+            self.catalogue.tracks_for(section)
         };
+        let tracks = self.catalogue.tracks();
+        let (title, icon) = self.title_of(section);
         self.list_card = matches!(icon, "artist" | "album" | "playlist").then(|| CardItem {
             key: section.into(),
             title: title.clone(),
@@ -786,9 +813,11 @@ impl App {
     fn open_menu(&mut self, target: &str, x: f32, y: f32) {
         let tracks = self.catalogue.tracks();
         let row: Option<usize> = target.strip_prefix("row:").and_then(|row| row.parse().ok());
-        let song = match row {
-            Some(row) => self.songs.indexes().get(row).map(|&index| tracks[index].id),
-            None => target.strip_prefix("track:").and_then(|id| id.parse().ok()),
+        let queue_index = target.strip_prefix("queue:").and_then(|i| i.parse().ok());
+        let song = match (row, queue_index) {
+            (Some(row), _) => self.songs.indexes().get(row).map(|&index| tracks[index].id),
+            (_, Some(index)) => self.queue.track_at(index).map(|track| track.id),
+            _ => target.strip_prefix("track:").and_then(|id| id.parse().ok()),
         };
         let song = song.and_then(|id| self.catalogue.get(id));
 
@@ -814,7 +843,16 @@ impl App {
 
         let mut entries = vec![entry("play", "Play", "P", icons.get_play())];
         let songs = if let Some(song) = song {
-            entries.extend([queue, next, divided(add)]);
+            entries.extend([queue, next]);
+            if queue_index.is_some() {
+                entries.push(entry(
+                    "dequeue",
+                    "Remove from queue",
+                    "X",
+                    icons.get_remove(),
+                ));
+            }
+            entries.push(divided(add));
             entries.push(if song.liked_at.is_some() {
                 entry("like", "Remove from Liked Songs", "L", icons.get_liked())
             } else {
@@ -868,6 +906,7 @@ impl App {
         self.menu = Some(Menu {
             target: target.into(),
             row,
+            queue_index,
             songs,
             entries,
         });
@@ -906,19 +945,33 @@ impl App {
             return;
         }
         match id {
+            "play" if menu.queue_index.is_some() => {
+                let index = menu.queue_index.unwrap_or_default();
+                self.player.send(Command::JumpTo(index));
+            }
+            "dequeue" => {
+                if let Some(index) = menu.queue_index {
+                    self.player.send(Command::Dequeue(index));
+                }
+            }
             "play" => match menu.row {
                 Some(row) => self.play(
+                    &self.open_title(),
                     self.songs.indexes(),
                     Some(row),
                     self.settings.shuffled,
                     false,
                 ),
                 None if menu.target == "songs" => {
-                    self.play(self.catalogue.tracks_for("songs"), Some(0), false, false);
+                    let all = self.catalogue.tracks_for("songs");
+                    self.play("All songs", all, Some(0), false, false);
                 }
                 None => self.play_card(&menu.target),
             },
-            "shuffle" => self.play(self.catalogue.tracks_for(&menu.target), None, true, false),
+            "shuffle" => {
+                let indexes = self.catalogue.tracks_for(&menu.target);
+                self.play(&self.title_of(&menu.target).0, indexes, None, true, false);
+            }
             "queue" => self.enqueue(&menu.songs, false),
             "next" => self.enqueue(&menu.songs, true),
             "like" => self.toggle_like(song),
@@ -1002,10 +1055,20 @@ impl App {
 
     // ---- Playing ----
 
-    fn play(&mut self, indexes: Vec<usize>, start: Option<usize>, shuffled: bool, paused: bool) {
+    /// Replaces the queue with a list. `source` is its name.
+    fn play(
+        &mut self,
+        source: &str,
+        indexes: Vec<usize>,
+        start: Option<usize>,
+        shuffled: bool,
+        paused: bool,
+    ) {
         if indexes.is_empty() {
             return;
         }
+        self.source = source.into();
+        self.state().set_queue_source(source.into());
         let tracks = self.catalogue.tracks();
         if !paused && self.settings.shuffled != shuffled {
             self.settings.shuffled = shuffled;
@@ -1024,10 +1087,11 @@ impl App {
         if let Some(index) = id.and_then(|id| self.catalogue.index_of(id)) {
             let shelf = self.catalogue.jump_back_in();
             let start = shelf.iter().position(|&other| other == index);
-            self.play(shelf, start, false, false);
+            self.play("Jump back in", shelf, start, false, false);
         } else {
             let shuffled = key == "songs";
             self.play(
+                &self.title_of(key).0,
                 self.catalogue.tracks_for(key),
                 (!shuffled).then_some(0),
                 shuffled,
@@ -1047,7 +1111,7 @@ impl App {
         };
         if self.current.is_none() {
             let indexes = ids.iter().filter_map(|&id| self.catalogue.index_of(id));
-            self.play(indexes.collect(), Some(0), false, false);
+            self.play("Queue", indexes.collect(), Some(0), false, false);
             return;
         }
         let what = match songs.len() {
@@ -1062,6 +1126,21 @@ impl App {
         self.player.send(Command::Enqueue {
             tracks: songs,
             next,
+        });
+    }
+
+    /// Moves a row of the queue into the gap above row `to`, or below the last one.
+    fn move_in_queue(&mut self, from: usize, to: usize, queued: bool) {
+        let rows = self.queue.indexes();
+        let Some(&track) = rows.get(from) else {
+            return;
+        };
+        // The closest row above the gap that stays where it is.
+        let above = rows.iter().take(to).rev().find(|&&row| row != track);
+        self.player.send(Command::Move {
+            track,
+            after: above.copied(),
+            queued,
         });
     }
 
@@ -1109,10 +1188,13 @@ impl App {
         if let Some(tray) = &self.tray {
             tray.set_playing(state.get_playing());
         }
-        self.queue.set(
-            status.tracks.clone(),
-            status.upcoming.iter().take(200).copied().collect(),
-        );
+        if self
+            .queue
+            .set(status.tracks.clone(), status.upcoming.to_vec())
+        {
+            state.set_queue_version(state.get_queue_version().wrapping_add(1));
+        }
+        state.set_queued(status.queued as i32);
 
         if changed {
             self.counted = false;

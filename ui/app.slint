@@ -6,7 +6,8 @@ import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Page, Icons } from "state.slint";
 import { IconButton, Label, Glass } from "widgets.slint";
-import { Sidebar, SearchBox, PlayerBar, QueuePanel, DialogLayer, MenuLayer } from "shell.slint";
+import { Sidebar, SearchBox, PlayerBar, DialogLayer, MenuLayer } from "shell.slint";
+import { QueuePanel } from "queue.slint";
 import { HomePage } from "home.slint";
 import { TracksPage, SearchPage } from "songs.slint";
 import { SettingsPage } from "settings.slint";
@@ -15,7 +16,7 @@ export { App, Theme, Icons }
 
 export component MainWindow inherits Window {
     title: App.has-track ? App.current.title + " - " + App.current.artist : "Rustify";
-    icon: @image-url("icon.svg");
+    icon: @image-url("icon-small.png");
     preferred-width: 1240px;
     preferred-height: 780px;
     min-width: 800px;
@@ -65,13 +66,19 @@ export component MainWindow inherits Window {
 
             if App.sidebar-open: Sidebar { width: App.sidebar-width; }
 
-            Rectangle {
+            area := Rectangle {
+                private property <length> queue-width: min(330px, self.width * 0.6);
+                /// Without room beside the songs, the queue goes on top of them.
+                private property <bool> beside: self.width - self.queue-width >= 500px;
+                private property <length> shown: App.queue-open ? self.queue-width + 14px : 0px;
+                private property <length> free: self.width - (self.beside ? self.shown : 0px);
+                animate shown { duration: Theme.quick * 1.6; easing: ease-out; }
                 horizontal-stretch: 1;
 
                 VerticalLayout {
                     x: 0;
                     y: 0;
-                    width: 100%;
+                    width: area.free;
                     height: 100%;
                     spacing: 14px;
                     HorizontalLayout {
@@ -95,17 +102,19 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if App.queue-open: QueuePanel {
-                    x: parent.width - self.width;
-                    y: 56px;
-                    width: min(340px, parent.width * 0.6);
-                    height: parent.height - 56px - 96px;
+                if area.shown > 0px: QueuePanel {
+                    floating: !area.beside;
+                    x: parent.width - area.shown + 14px;
+                    y: 0;
+                    width: area.queue-width;
+                    height: parent.height - 84px - 14px;
                 }
 
                 PlayerBar { y: parent.height - self.height; }
 
                 Glass {
                     floating: true;
+                    x: (area.free - self.width) / 2;
                     y: App.toast != "" ? parent.height - 140px : parent.height - 120px;
                     width: toast.preferred-width + 40px;
                     height: 42px;
@@ -155,7 +164,7 @@ export component Tray inherits SystemTrayIcon {
     callback next();
     callback quit();
 
-    icon: @image-url("icon.svg");
+    icon: @image-url("icon-small.png");
     tooltip: "Rustify";
     clicked => { root.open(); }
     Menu {

@@ -36,6 +36,8 @@ cargo run --release --bin rustify-cli -- play daft punk
 Right-click a song, playlist, artist or album for its menu. Each entry shows the key that picks it,
 such as `Q` for *Add to queue*.
 
+Drag songs in the queue to change their order. *Clear queue* stops the music after the current song.
+
 ## Themes
 
 A theme is a small `.toml` file in `%LOCALAPPDATA%\Rustify\themes`. *Save current look* in the settings

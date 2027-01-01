@@ -1,0 +1,272 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, Song } from "state.slint";
+import { Glass, Label, Icon, IconButton, Cover } from "widgets.slint";
+
+component QueueRow inherits Rectangle {
+    in property <Song> song;
+    in property <bool> lit;
+    in property <bool> remove-lit;
+
+    border-radius: Theme.small-radius;
+    background: root.lit ? Theme.fill-hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.song.title + ", " + root.song.artist;
+    accessible-action-default => { App.jump-to(root.song.index); }
+
+    HorizontalLayout {
+        padding: 6px;
+        padding-right: 8px;
+        spacing: 11px;
+        Cover { width: 38px; source: root.song.cover; seed: root.song.id * 47; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Label { text: root.song.title; font-weight: 600; }
+            Label { text: root.song.artist; font-size: 12px; color: Theme.muted; }
+        }
+        if root.lit: VerticalLayout {
+            width: 24px;
+            alignment: center;
+            Icon { source: @image-url("icons/x.svg"); size: 16px; tint: root.remove-lit ? Theme.accent : Theme.muted; }
+        }
+    }
+}
+
+component Heading inherits Label {
+    font-size: 14px;
+    font-weight: 700;
+    vertical-alignment: center;
+}
+
+/// The songs to come. One touch area covers them all, and only the rows on screen exist, so a
+/// drag carries on even when its row scrolls away.
+component QueueList inherits Rectangle {
+    private property <length> row-height: 52px;
+    private property <length> heading-height: 38px;
+    private property <int> count: App.queue.length;
+    private property <int> queued: min(App.queued, root.count);
+    private property <length> first-heading: root.queued > 0 ? root.heading-height : 0px;
+    private property <length> second-heading: root.count > root.queued ? root.heading-height : 0px;
+    private property <length> list-height: root.first-heading + root.second-heading + root.count * root.row-height + 8px;
+    private property <int> first-row: max(0, floor((-view.content-y - root.first-heading - root.second-heading) / root.row-height));
+
+    /// Where the pointer is in the whole list.
+    private property <length> pointer: touch.mouse-y - view.content-y;
+    private property <int> hovered: touch.has-hover ? root.row-at(root.pointer) : -1;
+    private property <bool> on-remove: touch.mouse-x > touch.width - 38px;
+
+    private property <int> pressed-row: -1;
+    private property <length> grab-y;
+    private property <bool> dragging;
+    private property <bool> to-queued: root.queued > 0 && (root.count == root.queued
+        || root.pointer < root.first-heading + root.queued * root.row-height + root.second-heading / 2);
+    private property <int> gap: root.to-queued
+        ? clamp(round((root.pointer - root.first-heading) / root.row-height), 0, root.queued)
+        : clamp(round((root.pointer - root.first-heading - root.second-heading) / root.row-height), root.queued, root.count);
+
+    pure function row-y(row: int) -> length {
+        root.first-heading + row * root.row-height + (row >= root.queued ? root.second-heading : 0px)
+    }
+
+    pure function row-at(y: length) -> int {
+        if y >= root.first-heading && y < root.first-heading + root.queued * root.row-height {
+            return floor((y - root.first-heading) / root.row-height);
+        }
+        if y >= root.row-y(root.queued) && y < root.row-y(root.count) {
+            return root.queued + floor((y - root.row-y(root.queued)) / root.row-height);
+        }
+        -1
+    }
+
+    function scroll-by(distance: length) {
+        view.content-y = clamp(view.content-y + distance, min(0px, view.height - root.list-height), 0px);
+    }
+
+    function stop() {
+        root.dragging = false;
+        root.pressed-row = -1;
+    }
+
+    clip: true;
+
+    // A song started or something was added, so the rows are others now.
+    property <int> version: App.queue-version;
+    changed version => {
+        root.stop();
+        root.scroll-by(0px);
+    }
+
+    view := ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: max(root.list-height, self.height);
+
+        if root.queued > 0: Heading { x: 6px; y: 0; height: root.heading-height; text: "Next in queue"; }
+        if root.count > root.queued: Heading {
+            x: 6px;
+            y: root.first-heading + root.queued * root.row-height;
+            width: root.width - 20px;
+            height: root.heading-height;
+            text: "Next from: " + App.queue-source;
+        }
+
+        for slot in ceil(root.height / root.row-height) + 3: slot-row := Rectangle {
+            private property <int> at: root.first-row + slot;
+            x: 0;
+            y: root.row-y(self.at);
+            width: root.width - 12px;
+            height: root.row-height;
+            visible: self.at < root.count;
+            opacity: root.dragging && root.pressed-row == self.at ? 0.35 : 1;
+            if slot-row.at < root.count: QueueRow {
+                height: root.row-height - 2px;
+                y: 0;
+                song: App.queue[slot-row.at];
+                lit: !root.dragging && root.hovered == slot-row.at;
+                remove-lit: root.on-remove;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        x: 0;
+        width: parent.width - 12px;
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : root.hovered >= 0 ? MouseCursor.pointer : MouseCursor.default;
+        scroll-event(event) => {
+            root.scroll-by(event.delta-y);
+            accept
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.stop();
+                if event.button == PointerEventButton.left {
+                    root.pressed-row = root.row-at(root.pointer);
+                    root.grab-y = root.pointer - root.row-y(root.pressed-row);
+                } else if event.button == PointerEventButton.right && root.row-at(root.pointer) >= 0 {
+                    App.open-menu("queue:" + App.queue[root.row-at(root.pointer)].index,
+                        self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                if root.dragging {
+                    if !(root.to-queued == (root.pressed-row < root.queued)
+                        && (root.gap == root.pressed-row || root.gap == root.pressed-row + 1)) {
+                        App.move-in-queue(root.pressed-row, root.gap, root.to-queued);
+                    }
+                } else if root.pressed-row >= 0 && root.row-at(root.pointer) == root.pressed-row {
+                    if root.on-remove {
+                        App.dequeue(App.queue[root.pressed-row].index);
+                    } else {
+                        App.jump-to(App.queue[root.pressed-row].index);
+                    }
+                }
+                root.stop();
+            } else if event.kind == PointerEventKind.cancel {
+                root.stop();
+            }
+        }
+        moved => {
+            if root.pressed-row >= 0 && abs(self.mouse-y - self.pressed-y) > 6px {
+                root.dragging = true;
+            }
+        }
+    }
+
+    // Scrolls along when a song is dragged to the edge.
+    Timer {
+        interval: 16ms;
+        running: root.dragging && (touch.mouse-y < 36px || touch.mouse-y > root.height - 36px);
+        triggered => { root.scroll-by(touch.mouse-y < 36px ? 9px : -9px); }
+    }
+
+    if root.dragging: Glass {
+        floating: true;
+        x: 2px;
+        y: clamp(touch.mouse-y - root.grab-y, 0px, root.height - self.height);
+        width: root.width - 16px;
+        height: root.row-height - 2px;
+        border-radius: Theme.small-radius;
+        QueueRow { song: App.queue[root.pressed-row]; }
+    }
+
+    // Where the dragged song will land.
+    if root.dragging: Rectangle {
+        x: 4px;
+        y: view.content-y - 2px + (root.to-queued ? root.first-heading + root.gap * root.row-height : root.row-y(root.gap));
+        width: root.width - 20px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent;
+    }
+}
+
+export component QueuePanel inherits Glass {
+    // Takes clicks that would reach what lies under it in a narrow window.
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 16px;
+        padding-right: 8px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            height: 32px;
+            padding-right: 6px;
+            spacing: 4px;
+            Label { horizontal-stretch: 1; text: "Queue"; font-family: Theme.display-font; font-size: 18px; font-weight: 700; }
+            if App.queue.length > 0: Rectangle {
+                width: clear-label.preferred-width + 24px;
+                border-radius: 16px;
+                background: clear.has-hover ? Theme.fill-hover : transparent;
+                accessible-role: button;
+                accessible-label: "Clear queue";
+                accessible-action-default => { App.clear-queue(); }
+                animate background { duration: Theme.quick; }
+                clear-label := Label { text: "Clear queue"; font-weight: 600; overflow: clip; color: clear.has-hover ? Theme.text : Theme.muted; }
+                clear := TouchArea { mouse-cursor: pointer; clicked => { App.clear-queue(); } }
+            }
+            IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.queue-open = false; } }
+        }
+
+        if App.has-track: VerticalLayout {
+            padding-right: 8px;
+            spacing: 12px;
+            Cover {
+                height: min(root.width - 32px, root.height * 0.27);
+                border-radius: Theme.radius * 0.8;
+                source: App.cover;
+                seed: App.current.id * 47;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Label { text: App.current.title; font-size: 16px; font-weight: 700; }
+                    Label { text: App.current.artist; color: Theme.muted; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: App.current.liked ? @image-url("icons/heart-fill.svg") : @image-url("icons/heart.svg");
+                        active: App.current.liked;
+                        label: App.current.liked ? "Remove from Liked Songs" : "Add to Liked Songs";
+                        clicked => { App.toggle-like(App.current.id); }
+                    }
+                }
+            }
+        }
+
+        if App.queue.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: start;
+            padding-top: 6px;
+            spacing: 4px;
+            Label { text: "Nothing up next"; font-weight: 600; }
+            Label { text: "Right-click a song and press Q to add it."; color: Theme.muted; wrap: word-wrap; }
+        }
+        if App.queue.length > 0: QueueList { vertical-stretch: 1; }
+    }
+}
