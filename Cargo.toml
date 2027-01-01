@@ -1,6 +1,6 @@
 [package]
 name = "rustify"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.95"
 description = "Lightweight local music player for Windows"
@@ -24,7 +24,9 @@ rfd = "0.18"
 rtrb = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 toml = "1"
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 walkdir = "2"
 
 [dependencies.slint]
@@ -49,17 +51,30 @@ features = ["opt-simd", "all-meta", "mpa", "aac", "alac", "flac", "vorbis", "pcm
 [dependencies.windows]
 version = "0.62"
 features = [
+    "Foundation",
+    "Media",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
 
 [build-dependencies]
+embed-resource = "3"
 slint-build = "1.19"
 
 [dev-dependencies]

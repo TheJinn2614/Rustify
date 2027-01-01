@@ -10,7 +10,7 @@ use rusqlite::{params, Connection};
 use crate::tags::Metadata;
 
 /// Bump this and add a step in `migrate` whenever the tables change.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE volumes (
@@ -60,6 +60,21 @@ ALTER TABLE tracks ADD COLUMN played_at INTEGER;
 ALTER TABLE tracks ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0;
 ";
 
+const SCHEMA_V3: &str = "
+CREATE TABLE playlists (
+    id    INTEGER PRIMARY KEY,
+    name  TEXT NOT NULL
+);
+
+-- Ordered by id, which is also the order songs were added in.
+CREATE TABLE playlist_tracks (
+    id           INTEGER PRIMARY KEY,
+    playlist_id  INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    track_id     INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    UNIQUE (playlist_id, track_id)
+);
+";
+
 pub struct Library {
     conn: Connection,
 }
@@ -103,6 +118,14 @@ pub struct Track {
     pub added_at: i64,
     pub liked_at: Option<i64>,
     pub played_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
+    /// Track IDs in order, including ones whose file is missing.
+    pub tracks: Vec<i64>,
 }
 
 pub struct Stats {
@@ -296,6 +319,65 @@ impl Library {
         Ok(())
     }
 
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, name FROM playlists ORDER BY id")?;
+        let mut songs = self
+            .conn
+            .prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (id, name) = row?;
+            let tracks = songs.query_map([id], |row| row.get(0))?;
+            Ok(Playlist {
+                id,
+                name,
+                tracks: tracks.collect::<rusqlite::Result<_>>()?,
+            })
+        })
+        .collect()
+    }
+
+    /// Returns the new playlist's ID.
+    pub fn create_playlist(&self, name: &str) -> Result<i64> {
+        self.conn
+            .execute("INSERT INTO playlists (name) VALUES (?1)", [name])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_playlist(&self, id: i64, name: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE playlists SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )?;
+        Ok(())
+    }
+
+    /// Only the list goes, its songs stay in the library.
+    pub fn delete_playlist(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM playlists WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Returns false when the song was already in there.
+    pub fn add_to_playlist(&self, playlist: i64, track: i64) -> Result<bool> {
+        let added = self.conn.execute(
+            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id) VALUES (?1, ?2)",
+            [playlist, track],
+        )?;
+        Ok(added > 0)
+    }
+
+    pub fn remove_from_playlist(&self, playlist: i64, track: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
+            [playlist, track],
+        )?;
+        Ok(())
+    }
+
     /// Indexed folders, as volume serial and path on that volume.
     pub fn roots(&self) -> Result<Vec<(String, String)>> {
         let mut statement = self.conn.prepare(
@@ -363,6 +445,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     if version < 2 {
         tx.execute_batch(SCHEMA_V2)?;
     }
+    if version < 3 {
+        tx.execute_batch(SCHEMA_V3)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -383,4 +468,45 @@ fn search_text(track: &NewTrack) -> String {
     .collect::<Vec<_>>()
     .join("\n")
     .to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlists_keep_order_and_leave_songs_alone() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let mut library = Library::open(&folder.path().join("test.db"))?;
+        let volume = library.upsert_volume("AA", "")?;
+        let songs: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .map(|name| NewTrack {
+                rel_path: format!("{name}.mp3"),
+                size: 1,
+                mtime: 1,
+                meta: Metadata::default(),
+            })
+            .collect();
+        library.save_tracks(volume, &songs)?;
+
+        let mix = library.create_playlist("mix")?;
+        for track in [3, 1, 2] {
+            assert!(library.add_to_playlist(mix, track)?);
+        }
+        assert!(!library.add_to_playlist(mix, 1)?);
+        library.remove_from_playlist(mix, 1)?;
+        library.rename_playlist(mix, "better mix")?;
+        let expected = Playlist {
+            id: mix,
+            name: "better mix".into(),
+            tracks: vec![3, 2],
+        };
+        assert_eq!(library.playlists()?, [expected]);
+
+        library.delete_playlist(mix)?;
+        assert!(library.playlists()?.is_empty());
+        assert_eq!(library.stats()?.tracks, 3);
+        Ok(())
+    }
 }

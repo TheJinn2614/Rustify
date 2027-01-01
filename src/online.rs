@@ -1,0 +1,326 @@
+//! Looks up covers online: Deezer first, then Apple's iTunes search. Neither needs an account.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{ensure, Context, Result};
+use serde::Deserialize;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::Agent;
+
+const DEEZER: &str = "https://api.deezer.com/search";
+const ITUNES: &str = "https://itunes.apple.com/search";
+
+/// Deezer allows 50 requests in 5 seconds, Apple about 20 a minute.
+const DEEZER_PAUSE: Duration = Duration::from_millis(250);
+const ITUNES_PAUSE: Duration = Duration::from_millis(3200);
+const MAX_PICTURE: u64 = 8 * 1024 * 1024;
+
+/// Encoded pictures, as downloaded.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub cover: Option<Vec<u8>>,
+    /// Of the first artist. Only from a result for this very song, so it can't be someone else
+    /// of the same name.
+    pub artist_picture: Option<Vec<u8>>,
+}
+
+pub struct Client {
+    agent: Agent,
+    deezer: String,
+    itunes: String,
+    last_deezer: Option<Instant>,
+    last_itunes: Option<Instant>,
+}
+
+#[derive(Deserialize)]
+struct DeezerReply {
+    data: Vec<DeezerSong>,
+}
+
+#[derive(Deserialize)]
+struct DeezerSong {
+    title: String,
+    artist: DeezerArtist,
+    album: DeezerAlbum,
+}
+
+#[derive(Deserialize)]
+struct DeezerArtist {
+    name: String,
+    picture_xl: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeezerAlbum {
+    cover_xl: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ItunesReply {
+    results: Vec<ItunesSong>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ItunesSong {
+    track_name: Option<String>,
+    artist_name: Option<String>,
+    artwork_url100: Option<String>,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::with_servers(DEEZER, ITUNES)
+    }
+}
+
+impl Client {
+    pub(crate) fn with_servers(deezer: &str, itunes: &str) -> Self {
+        // Windows' own TLS and certificates, so there is nothing extra to ship.
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
+        let config = Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .tls_config(tls)
+            .user_agent(concat!("Rustify/", env!("CARGO_PKG_VERSION")))
+            .build();
+        Self {
+            agent: config.into(),
+            deezer: deezer.into(),
+            itunes: itunes.into(),
+            last_deezer: None,
+            last_itunes: None,
+        }
+    }
+
+    /// An error means the lookup itself failed, for example without a connection. A song nobody
+    /// knows is an empty result.
+    pub fn look_up(&mut self, title: &str, artist: &str) -> Result<Found> {
+        let lead = lead(artist);
+        let query = format!("{} {}", without_brackets(title), lead);
+
+        pause(&mut self.last_deezer, DEEZER_PAUSE);
+        let reply: DeezerReply = self.ask(&self.deezer, &[("q", &query), ("limit", "15")])?;
+        let song = reply
+            .data
+            .into_iter()
+            .find(|song| is_same(title, artist, &song.title, &song.artist.name));
+        if let Some(song) = song {
+            // Without a picture, Deezer links to a blank one that has no ID in its address.
+            let real = |url: &String| !url.contains("/artist//") && !url.contains("/cover//");
+            let cover = song.album.cover_xl.filter(real);
+            let belongs = plain(lead) == plain(&song.artist.name);
+            let picture = song.artist.picture_xl.filter(real).filter(|_| belongs);
+            if let Some(cover) = cover {
+                return Ok(Found {
+                    cover: Some(self.download(&cover)?),
+                    // Nice to have, so a failure here doesn't lose the cover.
+                    artist_picture: picture.and_then(|url| self.download(&url).ok()),
+                });
+            }
+        }
+
+        pause(&mut self.last_itunes, ITUNES_PAUSE);
+        let fields = [
+            ("term", query.as_str()),
+            ("entity", "song"),
+            ("limit", "15"),
+        ];
+        let reply: ItunesReply = self.ask(&self.itunes, &fields)?;
+        let artwork = reply.results.into_iter().find_map(|song| {
+            is_same(title, artist, &song.track_name?, &song.artist_name?)
+                .then_some(song.artwork_url100)?
+        });
+        let cover = match artwork {
+            // The address holds the size, and bigger ones work too.
+            Some(url) => Some(self.download(&url.replace("100x100", "600x600"))?),
+            None => None,
+        };
+        Ok(Found {
+            cover,
+            artist_picture: None,
+        })
+    }
+
+    fn ask<T: for<'de> Deserialize<'de>>(&self, url: &str, query: &[(&str, &str)]) -> Result<T> {
+        let request = self.agent.get(url).query_pairs(query.iter().copied());
+        let text = request.call()?.body_mut().read_to_string()?;
+        serde_json::from_str(&text).context("the music database gave an unexpected answer")
+    }
+
+    fn download(&self, url: &str) -> Result<Vec<u8>> {
+        let local = cfg!(test) && url.starts_with("http://127.0.0.1");
+        ensure!(
+            url.starts_with("https://") || local,
+            "refusing an insecure picture address"
+        );
+        let mut reply = self.agent.get(url).call()?;
+        Ok(reply
+            .body_mut()
+            .with_config()
+            .limit(MAX_PICTURE)
+            .read_to_vec()?)
+    }
+}
+
+/// Waits until `gap` has passed since the last request to the same place.
+fn pause(last: &mut Option<Instant>, gap: Duration) {
+    if let Some(rest) = last.and_then(|last| gap.checked_sub(last.elapsed())) {
+        std::thread::sleep(rest);
+    }
+    *last = Some(Instant::now());
+}
+
+/// Strict on purpose, because a wrong cover is worse than none.
+fn is_same(title: &str, artist: &str, other_title: &str, other_artist: &str) -> bool {
+    plain(title) == plain(other_title)
+        && names(artist).any(|a| names(other_artist).any(|b| plain(a) == plain(b)))
+}
+
+/// The first artist in "A, B & C".
+pub fn lead(artist: &str) -> &str {
+    names(artist).next().unwrap_or(artist)
+}
+
+/// The separate artists in "A, B & C feat. D".
+fn names(artist: &str) -> impl Iterator<Item = &str> {
+    artist
+        .split([',', '&', ';'])
+        .flat_map(|part| part.split(" x "))
+        .flat_map(|part| part.split(" feat. "))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+/// Lowercase letters and digits only, without "(Official Video)" and the like.
+fn plain(text: &str) -> String {
+    let keep = |text: &str| -> String {
+        text.to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect()
+    };
+    let short = keep(&without_brackets(text));
+    if short.is_empty() {
+        keep(text)
+    } else {
+        short
+    }
+}
+
+fn without_brackets(text: &str) -> String {
+    let mut depth = 0;
+    let mut kept = String::new();
+    for c in text.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth > 0 => depth -= 1,
+            _ if depth == 0 => kept.push(c),
+            _ => {}
+        }
+    }
+    match kept.trim() {
+        "" => text.trim().into(),
+        kept => kept.into(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    /// Answers requests by the first matching part of their address. Returns its own address.
+    pub fn server(answers: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let own = address.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                while lines
+                    .next()
+                    .is_some_and(|line| line.is_ok_and(|line| !line.is_empty()))
+                {}
+                let answer = answers.iter().find(|(part, _)| request.contains(part));
+                let (status, body) = match answer {
+                    Some((_, body)) => match std::str::from_utf8(body) {
+                        Ok(text) => ("200 OK", text.replace("HOST", &own).into_bytes()),
+                        Err(_) => ("200 OK", body.clone()),
+                    },
+                    None => ("404 Not Found", Vec::new()),
+                };
+                let length = body.len();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+            }
+        });
+        address
+    }
+
+    pub const DEEZER_SONGS: &str = r#"{"data":[
+        {"title":"Angel","artist":{"name":"Massive Attack","picture_xl":"HOST/wrong"},
+         "album":{"cover_xl":"HOST/wrong"}},
+        {"title":"angel (Sped Up)","artist":{"name":"wifiskeleton","picture_xl":"HOST/face"},
+         "album":{"cover_xl":"HOST/cover"}}],"total":2}"#;
+
+    #[test]
+    fn takes_the_right_song_from_deezer() -> Result<()> {
+        let host = server(vec![
+            ("/deezer", DEEZER_SONGS.into()),
+            ("/cover", "cover".into()),
+            ("/face", "face".into()),
+        ]);
+        let mut client = Client::with_servers(&format!("{host}/deezer"), &format!("{host}/itunes"));
+        let found = client.look_up("angel", "wifiskeleton, aeter")?;
+        assert_eq!(found.cover.as_deref(), Some(&b"cover"[..]));
+        assert_eq!(found.artist_picture.as_deref(), Some(&b"face"[..]));
+        Ok(())
+    }
+
+    #[test]
+    fn falls_back_to_itunes_and_knows_when_to_give_up() -> Result<()> {
+        let songs = r#"{"resultCount":1,"results":[{"trackName":"daisy","artistName":"wifiskeleton",
+            "artworkUrl100":"HOST/art/100x100bb.jpg"}]}"#;
+        let host = server(vec![
+            ("/deezer", DEEZER_SONGS.into()),
+            ("/itunes", songs.into()),
+            ("/art/600x600bb.jpg", "big".into()),
+        ]);
+        let mut client = Client::with_servers(&format!("{host}/deezer"), &format!("{host}/itunes"));
+        let found = client.look_up("daisy", "wifiskeleton")?;
+        assert_eq!(found.cover.as_deref(), Some(&b"big"[..]));
+        assert!(client
+            .look_up("no such song", "wifiskeleton")?
+            .cover
+            .is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_lookup_is_an_error_and_not_a_miss() {
+        let mut client = Client::with_servers("http://127.0.0.1:9/a", "http://127.0.0.1:9/b");
+        assert!(client.look_up("angel", "wifiskeleton").is_err());
+    }
+
+    #[test]
+    fn compares_names() {
+        assert!(is_same(
+            "Blue Bands (Official Music Video)",
+            "Weiland",
+            "blue bands",
+            "WEILAND"
+        ));
+        assert!(is_same("whore", "wifiskeleton & aeter", "Whore!", "aeter"));
+        assert!(!is_same("angel", "wifiskeleton", "angel", "Massive Attack"));
+        assert!(!is_same("angel", "wifiskeleton", "angels", "wifiskeleton"));
+        assert_eq!(plain("(intro)"), "intro");
+    }
+}

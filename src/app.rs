@@ -14,10 +14,11 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 
-use crate::covers::{Backdrop, BackdropJob, Covers, Done, Size, Source};
+use crate::covers::{self, Backdrop, BackdropJob, Covers, Done, Key, Size, Source};
 use crate::db::{Library, Track};
+use crate::media::{MediaControls, Request};
 use crate::player::{Command, Player, Repeat, State};
-use crate::settings::{Background, Settings};
+use crate::settings::{Background, Settings, Side};
 use crate::theme::{self, Look, Rgb, Theme};
 use crate::{clock, data_dir, memory, scanner, volume, window};
 use catalogue::{artist_name, summary, Catalogue};
@@ -53,10 +54,15 @@ fn send_to_app(action: impl FnOnce(&mut App) + Send + 'static) {
 }
 
 pub fn run() -> Result<()> {
+    window::name_process();
+    if window::show_running_app() {
+        return Ok(());
+    }
+
     let data = data_dir()?;
     std::fs::create_dir_all(&data)?;
     let settings = Settings::load(&data.join("settings.toml"));
-    let frosted = choose_renderer(settings.light_renderer)?;
+    let frosted = choose_renderer()?;
 
     let app = App::new(data, settings)?;
     app.ui.global::<ui::Theme>().set_frosted(frosted);
@@ -75,19 +81,27 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// Returns whether the renderer can draw frosted glass.
-fn choose_renderer(light: bool) -> Result<bool> {
+/// Returns whether the renderer can draw frosted glass. Falls back to one that can't.
+fn choose_renderer() -> Result<bool> {
     let select = |name: &str| {
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .renderer_name(name.into())
             .select()
     };
-    if cfg!(feature = "glass") && !light && select("skia").is_ok() {
+    if cfg!(feature = "glass") && select("skia").is_ok() {
         return Ok(true);
     }
     select("femtovg")?;
     Ok(false)
+}
+
+/// A question about a playlist that the interface is asking right now.
+enum Dialog {
+    /// Creates a playlist, and puts this song in it.
+    New(Option<i64>),
+    Rename(i64),
+    Delete(i64),
 }
 
 struct App {
@@ -106,6 +120,8 @@ struct App {
     catalogue: Catalogue,
     player: Player,
     covers: Rc<CoverStore>,
+    /// Missing if Windows wouldn't give us any, which leaves only the media keys dead.
+    media: Option<MediaControls>,
     visualizer: Visualizer,
 
     songs: Rc<SongModel>,
@@ -115,7 +131,9 @@ struct App {
     recent_cards: Rc<CardModel>,
     album_cards: Rc<CardModel>,
     /// Whose cover heads the open list.
-    list_cover: Option<Track>,
+    list_card: Option<CardItem>,
+    /// What the open dialog will do.
+    dialog: Option<Dialog>,
 
     history: Vec<String>,
     history_at: usize,
@@ -138,9 +156,11 @@ impl App {
         let catalogue = Catalogue::load(&library)?;
         let ui = ui::MainWindow::new().context("could not open a window")?;
 
-        let covers = Rc::new(CoverStore::new(Covers::new(data.join("covers"), |done| {
-            send_to_app(|app| app.cover_done(done))
-        })));
+        let covers = Rc::new(CoverStore::new(Covers::new(
+            data.join("covers"),
+            settings.find_covers,
+            |done| send_to_app(|app| app.cover_done(done)),
+        )));
 
         // The engine may report several changes before the interface gets to look.
         let waiting = Arc::new(AtomicBool::new(false));
@@ -170,7 +190,9 @@ impl App {
             quick_cards: cards(Size::Small),
             recent_cards: cards(Size::Large),
             album_cards: cards(Size::Large),
-            list_cover: None,
+            list_card: None,
+            dialog: None,
+            media: None,
             history: vec!["home".into()],
             history_at: 0,
             current: None,
@@ -209,10 +231,10 @@ impl App {
         state.set_volume(self.settings.volume as f32 / 100.0);
         state.set_visualizer(self.settings.visualizer);
         state.set_close_to_tray(self.settings.close_to_tray);
-        state.set_light_renderer(self.settings.light_renderer);
+        state.set_find_covers(self.settings.find_covers);
         state.set_sidebar_open(self.settings.sidebar_open);
         state.set_sidebar_width(self.settings.sidebar_width.clamp(200.0, 420.0));
-        state.set_show_albums(self.settings.show_albums);
+        self.show_side();
         self.ui
             .global::<ui::Theme>()
             .set_animations(self.settings.animations);
@@ -226,6 +248,7 @@ impl App {
         self.show_folders();
         self.update_tray();
 
+        self.start_media_controls();
         self.player.send(Command::SetRepeat(self.settings.repeat));
         let last = self
             .settings
@@ -258,12 +281,42 @@ impl App {
             on_back() => |app| app.go(-1);
             on_forward() => |app| app.go(1);
             on_search(query) => |app, query: slint::SharedString| app.search(&query);
-            on_show_library(albums) => |app, albums: bool| {
-                app.settings.show_albums = albums;
-                app.state().set_show_albums(albums);
+            on_show_side(side) => |app, side: ui::Side| {
+                app.settings.side = match side {
+                    ui::Side::Playlists => Side::Playlists,
+                    ui::Side::Artists => Side::Artists,
+                    ui::Side::Albums => Side::Albums,
+                };
+                app.show_side();
                 app.show_side_cards();
                 app.save_soon();
             };
+
+            on_new_playlist(song) => |app, song: i32| {
+                app.ask_dialog(Dialog::New((song >= 0).then_some(song as i64)));
+            };
+            on_rename_playlist(key) => |app, key: slint::SharedString| {
+                if let Some(id) = playlist_id(&key) {
+                    app.ask_dialog(Dialog::Rename(id));
+                }
+            };
+            on_delete_playlist(key) => |app, key: slint::SharedString| {
+                if let Some(id) = playlist_id(&key) {
+                    app.ask_dialog(Dialog::Delete(id));
+                }
+            };
+            on_add_to_playlist(playlist, song) => |app, playlist: i32, song: i32| {
+                app.add_to_playlist(playlist as i64, song as i64);
+            };
+            on_remove_from_list(song) => |app, song: i32| {
+                if let Some(id) = playlist_id(app.section()) {
+                    let result = app.library.remove_from_playlist(id, song as i64);
+                    app.playlists_changed(result);
+                }
+            };
+            on_dialog_done(accepted) => |app, accepted: bool| app.dialog_done(accepted);
+            on_choose_cover(song) => |app, song: i32| app.choose_cover(song as i64);
+
             on_play_list(shuffled) => |app, shuffled: bool| {
                 let tracks = app.songs.indexes();
                 app.play(tracks, (!shuffled).then_some(0), shuffled, false);
@@ -375,13 +428,17 @@ impl App {
             on_rescan() => |app| app.scan(None, false);
             on_setting_changed() => |app| {
                 let state = app.state();
-                let (visualizer, tray, light) =
-                    (state.get_visualizer(), state.get_close_to_tray(), state.get_light_renderer());
+                let (visualizer, tray, find_covers) =
+                    (state.get_visualizer(), state.get_close_to_tray(), state.get_find_covers());
                 let (open, width) = (state.get_sidebar_open(), state.get_sidebar_width());
                 let animations = app.ui.global::<ui::Theme>().get_animations();
                 app.settings.visualizer = visualizer;
                 app.settings.close_to_tray = tray;
-                app.settings.light_renderer = light;
+                if app.settings.find_covers != find_covers {
+                    app.settings.find_covers = find_covers;
+                    app.covers.worker().allow_online(find_covers);
+                    app.reload_covers();
+                }
                 app.settings.sidebar_open = open;
                 app.settings.sidebar_width = width;
                 app.settings.animations = animations;
@@ -458,6 +515,13 @@ impl App {
         let tracks = self.catalogue.tracks();
         let (title, icon) = match section.split_once(':') {
             Some(("artist", name)) => (name.to_string(), "artist"),
+            Some(("playlist", _)) => {
+                let playlist = playlist_id(section).and_then(|id| self.catalogue.playlist(id));
+                (
+                    playlist.map(|p| p.name.clone()).unwrap_or_default(),
+                    "playlist",
+                )
+            }
             Some(("album", _)) => {
                 let album = indexes.first().and_then(|&i| tracks[i].album.clone());
                 (album.unwrap_or_default(), "album")
@@ -469,25 +533,33 @@ impl App {
                 _ => ("All songs".into(), "songs"),
             },
         };
-        self.list_cover = match icon {
-            "artist" | "album" => indexes.first().map(|&i| tracks[i].clone()),
-            _ => None,
-        };
+        self.list_card = matches!(icon, "artist" | "album" | "playlist").then(|| CardItem {
+            key: section.into(),
+            title: title.clone(),
+            subtitle: String::new(),
+            seed: seed(section),
+            artist: (icon == "artist").then(|| title.clone()),
+            songs: indexes.iter().take(12).copied().collect(),
+        });
 
         let state = self.state();
         state.set_list_title(title.as_str().into());
         state.set_list_subtitle(summary(indexes.iter().map(|&i| &tracks[i])).into());
         state.set_list_seed(seed(section));
         state.set_list_icon(self.icon(icon));
+        state.set_list_is_playlist(icon == "playlist");
         self.songs.set(tracks.clone(), indexes);
         self.show_list_cover();
     }
 
     fn show_list_cover(&self) {
-        let cover = self
-            .list_cover
-            .as_ref()
-            .map(|track| self.covers.get(track, Size::Large));
+        let tracks = self.catalogue.tracks();
+        let cover = self.list_card.as_ref().map(|card| {
+            // The library may have shrunk since the list was opened.
+            let songs = card.songs.iter().filter_map(|&index| tracks.get(index));
+            self.covers
+                .first(card.artist.as_deref(), songs, Size::Large)
+        });
         self.state().set_list_cover(cover.unwrap_or_default());
     }
 
@@ -498,6 +570,7 @@ impl App {
             "album" => icons.get_album(),
             "liked" => icons.get_liked(),
             "recent" => icons.get_recent(),
+            "playlist" => icons.get_playlist(),
             _ => icons.get_songs(),
         }
     }
@@ -522,22 +595,34 @@ impl App {
                 key: "liked".into(),
                 title: "Liked Songs".into(),
                 subtitle: crate::count(self.catalogue.tracks_for("liked").len()),
-                cover: None,
                 seed: 320,
+                artist: None,
+                songs: Vec::new(),
             },
             CardItem {
                 key: "songs".into(),
                 title: "All songs".into(),
                 subtitle: crate::count(tracks.len()),
-                cover: None,
                 seed: 235,
+                artist: None,
+                songs: Vec::new(),
             },
         ];
-        quick.extend(self.catalogue.artists().iter().take(4).cloned());
+        let artists = self.catalogue.artists().iter().cloned();
+        quick.extend(
+            self.catalogue
+                .playlist_cards()
+                .into_iter()
+                .chain(artists)
+                .take(4),
+        );
         let empty = tracks.is_empty();
-        self.quick_cards.set(if empty { Vec::new() } else { quick });
-        self.album_cards
-            .set(self.catalogue.albums().iter().take(12).cloned().collect());
+        self.quick_cards
+            .set(tracks, if empty { Vec::new() } else { quick });
+        self.album_cards.set(
+            tracks,
+            self.catalogue.albums().iter().take(12).cloned().collect(),
+        );
         self.show_recent_cards();
 
         self.state().set_empty(empty);
@@ -549,12 +634,29 @@ impl App {
         }
     }
 
-    fn show_side_cards(&self) {
-        self.side_cards.set(if self.settings.show_albums {
-            self.catalogue.albums().to_vec()
-        } else {
-            self.catalogue.artists().to_vec()
+    fn show_side(&self) {
+        self.state().set_side(match self.settings.side {
+            Side::Playlists => ui::Side::Playlists,
+            Side::Artists => ui::Side::Artists,
+            Side::Albums => ui::Side::Albums,
         });
+    }
+
+    fn show_side_cards(&self) {
+        let cards = match self.settings.side {
+            Side::Playlists => self.catalogue.playlist_cards(),
+            Side::Artists => self.catalogue.artists().to_vec(),
+            Side::Albums => self.catalogue.albums().to_vec(),
+        };
+        self.side_cards.set(self.catalogue.tracks(), cards);
+
+        let playlists = self.catalogue.playlists().iter();
+        let names = playlists.map(|playlist| ui::PlaylistName {
+            id: playlist.id as i32,
+            name: playlist.name.as_str().into(),
+        });
+        self.state()
+            .set_playlists(ModelRc::new(names.collect::<VecModel<_>>()));
     }
 
     fn show_recent_cards(&self) {
@@ -565,11 +667,152 @@ impl App {
                 key: format!("track:{}", track.id),
                 title: track.title.clone(),
                 subtitle: artist_name(track).into(),
-                cover: Some(track.clone()),
                 seed: track.id as i32 * 47,
+                artist: None,
+                songs: vec![index],
             }
         });
-        self.recent_cards.set(cards.collect());
+        self.recent_cards.set(tracks, cards.collect());
+    }
+
+    // ---- Playlists ----
+
+    fn ask_dialog(&mut self, dialog: Dialog) {
+        let name = |id| {
+            let playlist = self.catalogue.playlist(id);
+            playlist
+                .map(|playlist| playlist.name.clone())
+                .unwrap_or_default()
+        };
+        let mut note = String::new();
+        let mut text = String::new();
+        let (title, button) = match &dialog {
+            Dialog::New(_) => ("New playlist", "Create"),
+            Dialog::Rename(id) => {
+                text = name(*id);
+                ("Rename playlist", "Rename")
+            }
+            Dialog::Delete(id) => {
+                let name = name(*id);
+                note = format!("\"{name}\" will be gone for good. Its songs stay in your library.");
+                ("Delete playlist?", "Delete")
+            }
+        };
+        let state = self.state();
+        state.set_dialog_title(title.into());
+        state.set_dialog_button(button.into());
+        state.set_dialog_has_text(note.is_empty());
+        state.set_dialog_note(note.into());
+        state.set_dialog_text(text.into());
+        state.set_dialog_open(true);
+        self.dialog = Some(dialog);
+    }
+
+    fn dialog_done(&mut self, accepted: bool) {
+        self.state().set_dialog_open(false);
+        let Some(dialog) = self.dialog.take().filter(|_| accepted) else {
+            return;
+        };
+        let text = self.state().get_dialog_text();
+        let name = text.trim();
+        let result = match dialog {
+            Dialog::New(song) => {
+                let name = if name.is_empty() { "My playlist" } else { name };
+                self.library.create_playlist(name).and_then(|id| {
+                    song.map_or(Ok(()), |song| {
+                        self.library.add_to_playlist(id, song).map(|_| ())
+                    })
+                })
+            }
+            Dialog::Rename(_) if name.is_empty() => return,
+            Dialog::Rename(id) => self.library.rename_playlist(id, name),
+            Dialog::Delete(id) => {
+                let result = self.library.delete_playlist(id);
+                self.forget_page(&format!("playlist:{id}"));
+                result
+            }
+        };
+        self.playlists_changed(result);
+    }
+
+    /// Takes a page that no longer exists out of the history.
+    fn forget_page(&mut self, section: &str) {
+        let here = self
+            .history
+            .drain(..=self.history_at)
+            .filter(|s| s != section);
+        let mut kept: Vec<String> = here.collect();
+        if kept.is_empty() {
+            kept.push("home".into());
+        }
+        self.history_at = kept.len() - 1;
+        kept.extend(self.history.drain(..).filter(|s| s != section));
+        self.history = kept;
+        let section = self.section().to_string();
+        self.show(&section);
+    }
+
+    fn add_to_playlist(&mut self, playlist: i64, song: i64) {
+        let result = self.library.add_to_playlist(playlist, song);
+        if let (Ok(added), Some(playlist)) = (&result, self.catalogue.playlist(playlist)) {
+            let what = if *added { "Added to" } else { "Already in" };
+            self.toast(&format!("{what} {}", playlist.name));
+        }
+        self.playlists_changed(result.map(|_| ()));
+    }
+
+    fn playlists_changed(&mut self, result: Result<()>) {
+        let result = result.and_then(|()| self.catalogue.reload_playlists(&self.library));
+        if let Err(error) = result {
+            self.toast(&format!("Could not change the playlist: {error:#}"));
+        }
+        self.show_library();
+    }
+
+    // ---- Media keys ----
+
+    fn start_media_controls(&mut self) {
+        let controls = window::create_control(|| with_app(App::come_forward)).and_then(|control| {
+            MediaControls::new(control, |request| {
+                send_to_app(move |app| {
+                    app.player.send(match request {
+                        Request::Play => Command::SetPaused(false),
+                        Request::Pause => Command::SetPaused(true),
+                        Request::Next => Command::Next,
+                        Request::Previous => Command::Previous,
+                        Request::SeekTo(position) => Command::SeekTo(position),
+                    })
+                })
+            })
+        });
+        self.media = controls.ok();
+    }
+
+    /// Tells Windows which song this is.
+    fn show_media_song(&self) {
+        if let (Some(media), Some(track)) = (&self.media, &self.current) {
+            let album = track.album.as_deref().unwrap_or_default();
+            let cover = self.covers.worker().file(track);
+            media.show_song(&track.title, artist_name(track), album, cover);
+        }
+    }
+
+    fn show_media_state(&self) {
+        if let (Some(media), Some(track)) = (&self.media, &self.current) {
+            media.show_state(self.state().get_playing());
+            if let Some(length) = track.duration_ms {
+                let length = Duration::from_millis(length.max(0) as u64);
+                media.show_position(self.player.position(), length);
+            }
+        }
+    }
+
+    fn come_forward(&mut self) {
+        let _ = self.ui.show();
+        self.ui.window().set_minimized(false);
+        window::bring_to_front(self.ui.window());
+        self.colour_title_bar();
+        self.update_timers();
     }
 
     // ---- Playing ----
@@ -673,11 +916,13 @@ impl App {
             self.counted = false;
             self.show_current();
             self.show_cover();
+            self.show_media_song();
             self.paint(true);
             self.settings.last_track = self.current.as_ref().map(|track| track.id);
             self.save_soon();
         }
         self.show_position();
+        self.show_media_state();
         self.update_timers();
     }
 
@@ -790,29 +1035,79 @@ impl App {
 
     fn cover_done(&mut self, done: Done) {
         match done {
-            Done::Cover(id, size, picture) => {
-                self.covers.arrived(id, size, picture);
-                self.songs.cover_arrived(id);
-                self.queue.cover_arrived(id);
-                for cards in [
-                    &self.side_cards,
-                    &self.quick_cards,
-                    &self.recent_cards,
-                    &self.album_cards,
-                ] {
-                    cards.cover_arrived(id);
-                }
-                if size == Size::Large {
-                    if self.current.as_ref().is_some_and(|track| track.id == id) {
-                        self.show_cover();
-                    }
-                    if self.list_cover.as_ref().is_some_and(|track| track.id == id) {
-                        self.show_list_cover();
+            Done::Cover(key, size, picture) => {
+                self.covers.arrived(key.clone(), size, picture);
+                self.show_covers_of(&key);
+            }
+            Done::Found(keys) => {
+                for key in keys {
+                    self.covers.forget_one(&key);
+                    self.show_covers_of(&key);
+                    let current = self.current.as_ref().map(|track| Key::Song(track.id));
+                    if current == Some(key) {
+                        self.show_media_song();
+                        self.paint(true);
                     }
                 }
             }
             Done::Backdrop(backdrop) => self.show_backdrop(backdrop),
         }
+    }
+
+    /// Redraws everything that shows this cover.
+    fn show_covers_of(&self, key: &Key) {
+        self.songs.cover_arrived(key);
+        self.queue.cover_arrived(key);
+        for cards in self.card_models() {
+            cards.cover_arrived(key);
+        }
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|track| Key::Song(track.id) == *key)
+        {
+            self.show_cover();
+        }
+        self.show_list_cover();
+    }
+
+    fn card_models(&self) -> [&Rc<CardModel>; 4] {
+        [
+            &self.side_cards,
+            &self.quick_cards,
+            &self.recent_cards,
+            &self.album_cards,
+        ]
+    }
+
+    /// Loads every visible cover again.
+    fn reload_covers(&self) {
+        self.covers.forget();
+        self.songs.covers_changed();
+        self.queue.covers_changed();
+        for cards in self.card_models() {
+            cards.covers_changed();
+        }
+        self.show_cover();
+        self.show_list_cover();
+    }
+
+    fn choose_cover(&mut self, id: i64) {
+        let Some(track) = self.catalogue.get(id).cloned() else {
+            return;
+        };
+        let folder = self.covers.worker().folder().to_path_buf();
+        let dialog = rfd::FileDialog::new()
+            .set_title("Choose a cover")
+            .add_filter("Pictures", &["jpg", "jpeg", "png", "webp"]);
+        let pick = move || {
+            let picture = dialog.pick_file()?;
+            Some(covers::choose(&folder, &track, &picture))
+        };
+        ask(pick, move |app, result| match result {
+            Ok(()) => app.cover_done(Done::Found(vec![Key::Song(id)])),
+            Err(error) => app.toast(&format!("Could not use that: {error:#}")),
+        });
     }
 
     fn show_backdrop(&mut self, backdrop: Backdrop) {
@@ -1146,13 +1441,7 @@ impl App {
             return;
         }
         let tray = ui::Tray::new().and_then(|tray| {
-            tray.on_open(|| {
-                with_app(|app| {
-                    let _ = app.ui.show();
-                    app.ui.window().set_minimized(false);
-                    app.update_timers();
-                })
-            });
+            tray.on_open(|| with_app(App::come_forward));
             tray.on_toggle_play(|| with_app(|app| app.player.send(Command::TogglePause)));
             tray.on_next(|| with_app(|app| app.player.send(Command::Next)));
             tray.on_quit(|| {
@@ -1200,13 +1489,13 @@ fn run_while(wanted: bool, timer: &Timer, every_ms: u64, action: fn(&mut App)) {
 }
 
 /// Shows a file dialog on its own thread, so the interface keeps running behind it.
-fn ask(
-    dialog: impl FnOnce() -> Option<PathBuf> + Send + 'static,
-    then: impl FnOnce(&mut App, PathBuf) + Send + 'static,
+fn ask<T: Send + 'static>(
+    dialog: impl FnOnce() -> Option<T> + Send + 'static,
+    then: impl FnOnce(&mut App, T) + Send + 'static,
 ) {
     std::thread::spawn(move || {
-        if let Some(path) = dialog() {
-            send_to_app(move |app| then(app, path));
+        if let Some(answer) = dialog() {
+            send_to_app(move |app| then(app, answer));
         }
     });
 }
@@ -1243,6 +1532,10 @@ fn greeting(hour: u16) -> &'static str {
         12..=17 => "Good afternoon",
         _ => "Good evening",
     }
+}
+
+fn playlist_id(key: &str) -> Option<i64> {
+    key.strip_prefix("playlist:")?.parse().ok()
 }
 
 /// A steady colour for things without a cover.

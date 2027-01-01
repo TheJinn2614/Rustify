@@ -11,7 +11,7 @@ use slint::{Image, Model, ModelNotify, ModelTracker, Rgb8Pixel, SharedPixelBuffe
 use super::catalogue::artist_name;
 use super::ui;
 use crate::clock;
-use crate::covers::{Covers, Size};
+use crate::covers::{Covers, Key, Size, Subject};
 use crate::db::Track;
 
 /// Covers held in RAM, about 20 KB each when small and 380 KB when large.
@@ -19,12 +19,18 @@ const KEEP_SMALL: usize = 300;
 const KEEP_LARGE: usize = 32;
 
 /// `None` is a song without a cover. The number says when it was last used.
-type Loaded = HashMap<(i64, Size), (Option<Image>, u64)>;
+type Loaded = HashMap<(Key, Size), (Option<Image>, u64)>;
+
+pub enum Cover {
+    Ready(Image),
+    Loading,
+    None,
+}
 
 pub struct CoverStore {
     worker: Covers,
     loaded: RefCell<Loaded>,
-    requested: RefCell<HashSet<(i64, Size)>>,
+    requested: RefCell<HashSet<(Key, Size)>>,
     uses: Cell<u64>,
 }
 
@@ -42,32 +48,65 @@ impl CoverStore {
         &self.worker
     }
 
-    /// The cover if it is loaded. If not, it is requested and an empty image returned.
-    pub fn get(&self, track: &Track, size: Size) -> Image {
+    /// Starts loading the cover if it isn't there yet.
+    fn look(&self, subject: Subject, size: Size) -> Cover {
         self.uses.set(self.uses.get() + 1);
-        if let Some((cover, used)) = self.loaded.borrow_mut().get_mut(&(track.id, size)) {
+        let key = (subject.key(), size);
+        if let Some((cover, used)) = self.loaded.borrow_mut().get_mut(&key) {
             *used = self.uses.get();
-            return cover.clone().unwrap_or_default();
+            return cover.clone().map_or(Cover::None, Cover::Ready);
         }
-        if self.requested.borrow_mut().insert((track.id, size)) {
-            self.worker.request(track.clone(), size);
+        if self.requested.borrow_mut().insert(key) {
+            self.worker.request(subject, size);
+        }
+        Cover::Loading
+    }
+
+    /// A song's cover, or an empty image while there is none.
+    pub fn get(&self, track: &Track, size: Size) -> Image {
+        match self.look(Subject::Song(Box::new(track.clone())), size) {
+            Cover::Ready(cover) => cover,
+            Cover::Loading | Cover::None => Image::default(),
+        }
+    }
+
+    /// The artist's picture if this is one, or else the first cover among the songs.
+    pub fn first<'a>(
+        &self,
+        artist: Option<&str>,
+        songs: impl Iterator<Item = &'a Track>,
+        size: Size,
+    ) -> Image {
+        let artist = artist.map(|name| Subject::Artist(name.into()));
+        let songs = songs.map(|track| Subject::Song(Box::new(track.clone())));
+        for subject in artist.into_iter().chain(songs) {
+            match self.look(subject, size) {
+                Cover::Ready(cover) => return cover,
+                Cover::Loading => break,
+                Cover::None => {}
+            }
         }
         Image::default()
     }
 
-    pub fn arrived(&self, id: i64, size: Size, cover: Option<SharedPixelBuffer<Rgb8Pixel>>) {
-        self.requested.borrow_mut().remove(&(id, size));
+    pub fn arrived(&self, key: Key, size: Size, cover: Option<SharedPixelBuffer<Rgb8Pixel>>) {
+        let key = (key, size);
+        self.requested.borrow_mut().remove(&key);
         let mut loaded = self.loaded.borrow_mut();
-        loaded.insert((id, size), (cover.map(Image::from_rgb8), self.uses.get()));
+        loaded.insert(key, (cover.map(Image::from_rgb8), self.uses.get()));
 
         let keep = match size {
             Size::Small => KEEP_SMALL,
             Size::Large => KEEP_LARGE,
         };
-        let same_size = || loaded.iter().filter(|((_, other), _)| *other == size);
+        // Remembering that a song has none costs nothing, so those stay.
+        let same_size = || {
+            let entries = loaded.iter();
+            entries.filter(|((_, other), (cover, _))| *other == size && cover.is_some())
+        };
         if same_size().count() > keep {
             let oldest = same_size().min_by_key(|(_, (_, used))| *used);
-            if let Some(oldest) = oldest.map(|(key, _)| *key) {
+            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
                 loaded.remove(&oldest);
             }
         }
@@ -75,6 +114,13 @@ impl CoverStore {
 
     pub fn forget(&self) {
         self.loaded.borrow_mut().clear();
+    }
+
+    /// Forgets one cover, so it is loaded again when next needed.
+    pub fn forget_one(&self, key: &Key) {
+        self.loaded
+            .borrow_mut()
+            .retain(|(other, _), _| other != key);
     }
 }
 
@@ -117,8 +163,15 @@ impl SongModel {
         self.changed(id);
     }
 
-    pub fn cover_arrived(&self, id: i64) {
-        self.changed(id);
+    pub fn cover_arrived(&self, key: &Key) {
+        if let Key::Song(id) = key {
+            self.changed(*id);
+        }
+    }
+
+    /// Every cover may look different now.
+    pub fn covers_changed(&self) {
+        self.notify.reset();
     }
 
     fn changed(&self, id: i64) {
@@ -185,13 +238,17 @@ pub struct CardItem {
     pub key: String,
     pub title: String,
     pub subtitle: String,
-    pub cover: Option<Track>,
     pub seed: i32,
+    /// Set for artists, who may have a picture of their own.
+    pub artist: Option<String>,
+    /// Songs to take the cover from, as indexes, best first.
+    pub songs: Vec<usize>,
 }
 
 pub struct CardModel {
     covers: Rc<CoverStore>,
     size: Size,
+    tracks: RefCell<Arc<Vec<Track>>>,
     cards: RefCell<Vec<CardItem>>,
     notify: ModelNotify,
 }
@@ -201,12 +258,14 @@ impl CardModel {
         Self {
             covers,
             size,
+            tracks: RefCell::default(),
             cards: RefCell::default(),
             notify: ModelNotify::default(),
         }
     }
 
-    pub fn set(&self, cards: Vec<CardItem>) {
+    pub fn set(&self, tracks: &Arc<Vec<Track>>, cards: Vec<CardItem>) {
+        self.tracks.replace(tracks.clone());
         if *self.cards.borrow() != cards {
             self.cards.replace(cards);
             self.notify.reset();
@@ -221,14 +280,27 @@ impl CardModel {
         }
     }
 
-    pub fn cover_arrived(&self, id: i64) {
-        let is_match = |card: &CardItem| card.cover.as_ref().is_some_and(|track| track.id == id);
-        for row in 0..self.row_count() {
-            let matches = is_match(&self.cards.borrow()[row]);
-            if matches {
-                self.notify.row_changed(row);
-            }
+    pub fn cover_arrived(&self, key: &Key) {
+        let matching: Vec<usize> = {
+            let (tracks, cards) = (self.tracks.borrow(), self.cards.borrow());
+            let is_match = |card: &CardItem| match key {
+                Key::Song(id) => card.songs.iter().any(|&index| tracks[index].id == *id),
+                Key::Artist(name) => {
+                    let artist = card.artist.as_ref();
+                    artist.is_some_and(|artist| artist.to_lowercase() == *name)
+                }
+            };
+            (0..cards.len())
+                .filter(|&row| is_match(&cards[row]))
+                .collect()
+        };
+        for row in matching {
+            self.notify.row_changed(row);
         }
+    }
+
+    pub fn covers_changed(&self) {
+        self.notify.reset();
     }
 }
 
@@ -240,17 +312,14 @@ impl Model for CardModel {
     }
 
     fn row_data(&self, row: usize) -> Option<ui::Card> {
-        let cards = self.cards.borrow();
+        let (tracks, cards) = (self.tracks.borrow(), self.cards.borrow());
         let card = cards.get(row)?;
-        let cover = card
-            .cover
-            .as_ref()
-            .map(|track| self.covers.get(track, self.size));
+        let songs = card.songs.iter().map(|&index| &tracks[index]);
         Some(ui::Card {
             key: card.key.as_str().into(),
             title: card.title.as_str().into(),
             subtitle: card.subtitle.as_str().into(),
-            cover: cover.unwrap_or_default(),
+            cover: self.covers.first(card.artist.as_deref(), songs, self.size),
             seed: card.seed,
         })
     }

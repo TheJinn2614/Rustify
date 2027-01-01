@@ -43,6 +43,7 @@ pub enum Command {
     /// Jumps to a track by its index in the queue's track list.
     JumpTo(usize),
     TogglePause,
+    SetPaused(bool),
     Next,
     Previous,
     /// Moves by this many seconds.
@@ -318,6 +319,12 @@ impl Engine {
                 if target < self.tracks.len() {
                     self.go_to(target, Duration::ZERO);
                     self.unpause();
+                }
+            }
+            Command::SetPaused(paused) => {
+                let at_end = self.finished && self.deck.is_none();
+                if paused != self.paused || (at_end && !paused) {
+                    self.command(Command::TogglePause);
                 }
             }
             // At the end of the queue, play starts the last track again.

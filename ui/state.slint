@@ -1,5 +1,6 @@
 export enum Page { home, tracks, search, settings }
 export enum RepeatMode { off, all, one }
+export enum Side { playlists, artists, albums }
 export enum Background { song, theme, picture }
 
 /// A song in a list. `id` is -1 for the empty space at the end that clears the player bar.
@@ -21,6 +22,11 @@ export struct Card {
     subtitle: string,
     cover: image,
     seed: int,
+}
+
+export struct PlaylistName {
+    id: int,
+    name: string,
 }
 
 export struct ThemeCard {
@@ -66,7 +72,9 @@ export global App {
     in-out property <int> list-seed;
     in-out property <image> list-icon;
     in-out property <string> query;
-    in-out property <bool> show-albums;
+    in-out property <Side> side;
+    in-out property <[PlaylistName]> playlists;
+    in-out property <bool> list-is-playlist;
     in-out property <[Card]> library;
     in-out property <[Card]> quick;
     in-out property <[Card]> recent;
@@ -75,7 +83,7 @@ export global App {
     in-out property <bool> empty;
     in-out property <bool> scanning;
     callback search(query: string);
-    callback show-library(albums: bool);
+    callback show-side(side: Side);
     callback play-list(shuffled: bool);
     callback play-index(index: int);
     callback play-card(key: string);
@@ -83,6 +91,22 @@ export global App {
     callback toggle-like(id: int);
     callback open-artist(id: int);
     callback open-album(id: int);
+    callback choose-cover(id: int);
+    /// With a song to put in it, or -1.
+    callback new-playlist(song: int);
+    callback rename-playlist(key: string);
+    callback delete-playlist(key: string);
+    callback add-to-playlist(playlist: int, song: int);
+    callback remove-from-list(song: int);
+
+    // Dialog
+    in-out property <bool> dialog-open;
+    in-out property <string> dialog-title;
+    in-out property <string> dialog-note;
+    in-out property <string> dialog-button;
+    in-out property <bool> dialog-has-text;
+    in-out property <string> dialog-text;
+    callback dialog-done(accepted: bool);
 
     // Player
     in-out property <Current> current;
@@ -138,7 +162,7 @@ export global App {
     in-out property <[string]> folders;
     in-out property <string> library-summary;
     in-out property <bool> close-to-tray;
-    in-out property <bool> light-renderer;
+    in-out property <bool> find-covers;
     in-out property <string> memory;
     in-out property <string> toast;
     callback add-folder();
@@ -152,5 +176,6 @@ export global Icons {
     out property <image> liked: @image-url("icons/heart-fill.svg");
     out property <image> recent: @image-url("icons/history.svg");
     out property <image> artist: @image-url("icons/user-round.svg");
+    out property <image> playlist: @image-url("icons/list-music.svg");
     out property <image> album: @image-url("icons/disc-3.svg");
 }

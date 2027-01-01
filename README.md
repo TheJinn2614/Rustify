@@ -2,7 +2,7 @@
 
 A lightweight local music player for Windows, written in Rust.
 
-**Status: Step 3.** A first version of the app: library, playback, queue, search, likes and themes.
+**Status.** Library, playback, queue, search, likes, playlists, themes, media keys and online covers.
 
 ## Setup
 
@@ -12,14 +12,17 @@ Needs [Rust](https://rustup.rs) 1.95 or newer and the Visual Studio C++ build to
 ## Usage
 
 ```powershell
-cargo run --release                         # open the app
+cargo run --release -- --install            # build it and add it to the Start menu
+cargo run --release                         # just open it
 cargo run --release --no-default-features   # without the glass renderer, for a faster build
 cargo test
 ```
 
+Installing copies the app to `%LOCALAPPDATA%\Programs\Rustify`. Run the same command to update it.
+
 `check.cmd` tests, builds and scans `D:\Music` in one go, and saves the results to `tmp\report.txt`.
 
-Keys: `space` play or pause, left/right seek, `ctrl`+left/right previous or next, `ctrl`+`F` search.
+Media keys work from anywhere. In the app: `space` play or pause, left/right seek, `ctrl`+left/right previous or next, `ctrl`+`F` search.
 
 There is also a command line version:
 
@@ -41,7 +44,10 @@ makes one to start from. Edits to the active theme show up as soon as the file i
 | `ui/` | The interface, in Slint |
 | `src/app.rs`, `src/app/` | Connects the interface to everything else |
 | `src/player.rs` | Playback engine, on its own thread |
-| `src/covers.rs`, `src/backdrop.rs` | Covers and the blurred background |
+| `src/covers.rs`, `src/online.rs` | Covers, from the files or from Deezer and Apple |
+| `src/backdrop.rs` | The blurred background |
+| `src/media.rs` | Media keys and the song in Windows' media controls |
+| `src/install.rs` | Start menu shortcut |
 | `src/theme.rs`, `src/settings.rs` | Themes and settings |
 | `src/scanner.rs`, `src/db.rs` | Library |
 

@@ -1,27 +1,127 @@
-//! Bits of the native window that the UI toolkit leaves alone.
+//! Bits of Windows that the UI toolkit leaves alone: the title bar, the clock, and making sure
+//! only one copy of the app runs.
 
+use std::sync::OnceLock;
+
+use anyhow::{Context, Result};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::core::HSTRING;
-use windows::Win32::Foundation::{COLORREF, HWND};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWINDOWATTRIBUTE,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW,
+    GetWindowThreadProcessId, MessageBoxW, PostMessageW, RegisterClassW, SetForegroundWindow,
+    MB_ICONERROR, MB_OK, WINDOW_EX_STYLE, WM_APP, WNDCLASSW, WS_OVERLAPPED,
+};
 
 use crate::theme::Rgb;
 
+/// How Windows tells the app apart. The Start menu shortcut carries the same one.
+pub const APP_ID: PCWSTR = w!("TheJinn2614.Rustify");
+
+const CONTROL_CLASS: PCWSTR = w!("RustifyControl");
+const WM_SHOW_APP: u32 = WM_APP + 1;
+
+static ON_SHOW: OnceLock<fn()> = OnceLock::new();
+
+/// Makes Windows show "Rustify" and its icon in places like the media controls.
+pub fn name_process() {
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(APP_ID) };
+}
+
+/// If the app is already running, brings that one to the front and returns true.
+pub fn show_running_app() -> bool {
+    let Some(control) = running_app() else {
+        return false;
+    };
+    let mut process = 0;
+    unsafe {
+        GetWindowThreadProcessId(control, Some(&mut process));
+        // Only the program the user just started may hand over the foreground.
+        let _ = AllowSetForegroundWindow(process);
+        PostMessageW(Some(control), WM_SHOW_APP, WPARAM(0), LPARAM(0)).is_ok()
+    }
+}
+
+pub fn is_running() -> bool {
+    running_app().is_some()
+}
+
+fn running_app() -> Option<HWND> {
+    unsafe { FindWindowW(CONTROL_CLASS, None) }.ok()
+}
+
+/// Creates a hidden window that outlives the visible one, for other copies of the app to find
+/// and for the media controls to belong to.
+pub fn create_control(on_show: fn()) -> Result<HWND> {
+    let _ = ON_SHOW.set(on_show);
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(handle_message),
+            hInstance: module.into(),
+            lpszClassName: CONTROL_CLASS,
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CONTROL_CLASS,
+            w!("Rustify"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(module.into()),
+            None,
+        )
+        .context("could not create the control window")
+    }
+}
+
+extern "system" fn handle_message(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_SHOW_APP {
+        if let Some(on_show) = ON_SHOW.get() {
+            on_show();
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+fn native(window: &slint::Window) -> Option<HWND> {
+    let handle = window.window_handle();
+    match handle.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+pub fn bring_to_front(window: &slint::Window) {
+    if let Some(hwnd) = native(window) {
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+    }
+}
+
 /// Colours the title bar to blend into the app. Windows 10 only knows dark and light.
 pub fn colour_title_bar(window: &slint::Window, bar: Rgb, text: Rgb) {
-    let handle = window.window_handle();
-    let Ok(handle) = handle.window_handle() else {
+    let Some(hwnd) = native(window) else {
         return;
     };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = HWND(handle.hwnd.get() as *mut _);
     let colour = |Rgb([r, g, b]): Rgb| COLORREF(u32::from_le_bytes([r, g, b, 0]));
     let dark = i32::from(text.luminance() > 0.5);
     set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);

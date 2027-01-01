@@ -7,9 +7,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 
 use super::models::CardItem;
-use crate::db::{Library, Track};
+use crate::db::{Library, Playlist, Track};
 
 const SHELF: usize = 12;
+/// Songs to try for a cover before settling for none.
+const COVER_TRIES: usize = 12;
 
 pub struct Catalogue {
     tracks: Arc<Vec<Track>>,
@@ -18,16 +20,17 @@ pub struct Catalogue {
     solo: HashSet<String>,
     artists: Vec<CardItem>,
     albums: Vec<CardItem>,
+    playlists: Vec<Playlist>,
 }
 
 impl Catalogue {
     pub fn load(library: &Library) -> Result<Self> {
         let (mut tracks, _) = library.search(&[], usize::MAX)?;
         tracks.retain(|track| !track.missing);
-        Ok(Self::new(tracks))
+        Ok(Self::new(tracks, library.playlists()?))
     }
 
-    fn new(tracks: Vec<Track>) -> Self {
+    fn new(tracks: Vec<Track>, playlists: Vec<Playlist>) -> Self {
         let solo = tracks
             .iter()
             .filter_map(|track| track.artist.as_deref())
@@ -44,6 +47,7 @@ impl Catalogue {
             solo,
             artists: Vec::new(),
             albums: Vec::new(),
+            playlists,
         };
         catalogue.artists = catalogue.group_artists();
         catalogue.albums = catalogue.group_albums();
@@ -60,6 +64,29 @@ impl Catalogue {
 
     pub fn albums(&self) -> &[CardItem] {
         &self.albums
+    }
+
+    pub fn playlists(&self) -> &[Playlist] {
+        &self.playlists
+    }
+
+    pub fn playlist(&self, id: i64) -> Option<&Playlist> {
+        self.playlists.iter().find(|playlist| playlist.id == id)
+    }
+
+    /// After a playlist changed in the library.
+    pub fn reload_playlists(&mut self, library: &Library) -> Result<()> {
+        self.playlists = library.playlists()?;
+        Ok(())
+    }
+
+    pub fn playlist_cards(&self) -> Vec<CardItem> {
+        let card = |playlist: &Playlist| {
+            let key = format!("playlist:{}", playlist.id);
+            let songs = self.tracks_for(&key);
+            self.card(key, &playlist.name, crate::count(songs.len()), &songs)
+        };
+        self.playlists.iter().map(card).collect()
     }
 
     pub fn index_of(&self, id: i64) -> Option<usize> {
@@ -92,6 +119,15 @@ impl Catalogue {
                         .iter()
                         .any(|artist| artist.to_lowercase() == name)
                 })
+            }
+            Some(("playlist", id)) => {
+                let playlist = id.parse().ok().and_then(|id| self.playlist(id));
+                let tracks = playlist.map(|playlist| playlist.tracks.iter());
+                tracks
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&id| self.index_of(id))
+                    .collect()
             }
             Some(("album", _)) => self.filter(|track| album_key(track).as_deref() == Some(section)),
             _ => match section {
@@ -197,7 +233,7 @@ impl Catalogue {
                 format!("artist:{name}"),
                 name,
                 crate::count(songs.len()),
-                songs[0],
+                &songs,
             )
         };
         groups.into_iter().map(card).collect()
@@ -219,7 +255,7 @@ impl Catalogue {
                 key,
                 first.album.as_deref().unwrap_or_default(),
                 subtitle,
-                songs[0],
+                &songs,
             )
         };
         groups
@@ -229,13 +265,14 @@ impl Catalogue {
             .collect()
     }
 
-    fn card(&self, key: String, title: &str, subtitle: String, cover: usize) -> CardItem {
+    fn card(&self, key: String, title: &str, subtitle: String, songs: &[usize]) -> CardItem {
         CardItem {
             seed: super::seed(&key),
             key,
             title: title.into(),
             subtitle,
-            cover: Some(self.tracks[cover].clone()),
+            artist: None,
+            songs: songs.iter().take(COVER_TRIES).copied().collect(),
         }
     }
 }
@@ -299,12 +336,18 @@ mod tests {
     }
 
     fn catalogue() -> Catalogue {
-        Catalogue::new(vec![
+        let tracks = vec![
             track(1, "angel", "wifi", "angel"),
             track(2, "be nice", "helen, stacy", "Lovefool"),
             track(3, "that girl", "Helen", "lovefool"),
             track(4, "See You Again", "Tyler, The Creator", "Flower Boy"),
-        ])
+        ];
+        let playlist = Playlist {
+            id: 7,
+            name: "mix".into(),
+            tracks: vec![4, 99, 1],
+        };
+        Catalogue::new(tracks, vec![playlist])
     }
 
     #[test]
@@ -321,6 +364,14 @@ mod tests {
         // Singles are left out, and upper and lower case are the same album.
         assert_eq!(catalogue.albums().len(), 1);
         assert_eq!(catalogue.tracks_for(&catalogue.albums()[0].key), [1, 2]);
+    }
+
+    #[test]
+    fn playlists_skip_missing_songs() {
+        let catalogue = catalogue();
+        assert_eq!(catalogue.tracks_for("playlist:7"), [3, 0]);
+        assert!(catalogue.tracks_for("playlist:8").is_empty());
+        assert_eq!(catalogue.playlist_cards()[0].subtitle, "2 tracks");
     }
 
     #[test]

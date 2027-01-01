@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { App, Card, Page, RepeatMode } from "state.slint";
-import { Glass, Label, Icon, IconButton, Cover, Bar, NowPlaying } from "widgets.slint";
+import { App, Card, Page, RepeatMode, Side } from "state.slint";
+import { Glass, Label, Icon, IconButton, Cover, Bar, NowPlaying, PillButton } from "widgets.slint";
 
 component NavItem inherits Rectangle {
     in property <image> icon;
@@ -62,7 +62,15 @@ component LibraryItem inherits Rectangle {
         border-radius: Theme.small-radius;
         background: root.active ? Theme.fill-hover : touch.has-hover ? Theme.fill : transparent;
         animate background { duration: Theme.quick; }
-        touch := TouchArea { mouse-cursor: pointer; clicked => { App.open(root.card.key); } }
+        ContextMenuArea {
+            enabled: App.side == Side.playlists;
+            Menu {
+                MenuItem { title: "Play"; activated => { App.play-card(root.card.key); } }
+                MenuItem { title: "Rename..."; activated => { App.rename-playlist(root.card.key); } }
+                MenuItem { title: "Delete..."; activated => { App.delete-playlist(root.card.key); } }
+            }
+            touch := TouchArea { mouse-cursor: pointer; clicked => { App.open(root.card.key); } }
+        }
         HorizontalLayout {
             padding: 6px;
             spacing: 11px;
@@ -70,13 +78,110 @@ component LibraryItem inherits Rectangle {
                 width: 38px;
                 source: root.card.cover;
                 seed: root.card.seed;
-                border-radius: App.show-albums ? Theme.small-radius * 0.8 : 19px;
+                border-radius: App.side == Side.artists ? 19px : Theme.small-radius * 0.8;
+                placeholder: App.side == Side.playlists ? @image-url("icons/list-music.svg") : @image-url("icons/music.svg");
             }
             VerticalLayout {
                 alignment: center;
                 spacing: 2px;
                 Label { text: root.card.title; font-weight: 600; color: root.active ? Theme.accent : Theme.text; }
                 Label { text: root.card.subtitle; font-size: 12px; color: Theme.muted; }
+            }
+        }
+    }
+}
+
+component NewPlaylist inherits Rectangle {
+    height: 50px;
+    Rectangle {
+        x: 0;
+        width: parent.width - 8px;
+        height: 46px;
+        border-radius: Theme.small-radius;
+        background: touch.has-hover ? Theme.fill : transparent;
+        accessible-role: button;
+        accessible-label: "New playlist";
+        accessible-action-default => { App.new-playlist(-1); }
+        animate background { duration: Theme.quick; }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { App.new-playlist(-1); } }
+        HorizontalLayout {
+            padding: 4px;
+            padding-left: 6px;
+            spacing: 11px;
+            Rectangle {
+                width: 38px;
+                border-radius: Theme.small-radius * 0.8;
+                background: Theme.fill-hover;
+                Icon { source: @image-url("icons/plus.svg"); tint: touch.has-hover ? Theme.accent : Theme.muted; }
+            }
+            Label { text: "New playlist"; font-weight: 600; color: touch.has-hover ? Theme.text : Theme.muted; }
+        }
+    }
+}
+
+/// Asks for a name, or whether the user is sure.
+export component DialogLayer inherits Rectangle {
+    background: #00000070;
+
+    // Clicking next to the dialog cancels it, and nothing behind it gets clicked.
+    TouchArea { clicked => { App.dialog-done(false); } }
+
+    FocusScope {
+        init => {
+            if App.dialog-has-text {
+                input.focus();
+                input.select-all();
+            } else {
+                self.focus();
+            }
+        }
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                App.dialog-done(false);
+                return accept;
+            } else if event.text == Key.Return {
+                App.dialog-done(true);
+                return accept;
+            }
+            reject
+        }
+
+        Glass {
+            floating: true;
+            width: 400px;
+            height: content.preferred-height;
+            TouchArea { }
+            content := VerticalLayout {
+                padding: 24px;
+                spacing: 18px;
+                Label { text: App.dialog-title; font-family: Theme.display-font; font-size: 21px; font-weight: 700; }
+                if App.dialog-note != "": Label { text: App.dialog-note; color: Theme.muted; wrap: word-wrap; overflow: clip; }
+                field := Rectangle {
+                    visible: App.dialog-has-text;
+                    height: App.dialog-has-text ? 44px : 0px;
+                    border-radius: Theme.small-radius;
+                    background: Theme.fill-hover;
+                    border-width: 1px;
+                    border-color: input.has-focus ? Theme.accent.with-alpha(0.7) : Theme.edge;
+                    if App.dialog-text == "": Label { x: 14px; text: "My playlist"; color: Theme.faint; }
+                    input := TextInput {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        text <=> App.dialog-text;
+                        color: Theme.text;
+                        font-family: Theme.font;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: Theme.on-accent;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    PillButton { text: "Cancel"; clicked => { App.dialog-done(false); } }
+                    PillButton { text: App.dialog-button; primary: true; clicked => { App.dialog-done(true); } }
+                }
             }
         }
     }
@@ -98,11 +203,14 @@ export component Sidebar inherits Glass {
             height: 40px;
             padding-left: 6px;
             padding-bottom: 8px;
-            alignment: start;
-            spacing: 8px;
-            Chip { text: "Artists"; selected: !App.show-albums; clicked => { App.show-library(false); } }
-            Chip { text: "Albums"; selected: App.show-albums; clicked => { App.show-library(true); } }
+            spacing: 6px;
+            Chip { text: "Playlists"; selected: App.side == Side.playlists; clicked => { App.show-side(Side.playlists); } }
+            Chip { text: "Artists"; selected: App.side == Side.artists; clicked => { App.show-side(Side.artists); } }
+            Chip { text: "Albums"; selected: App.side == Side.albums; clicked => { App.show-side(Side.albums); } }
+            Rectangle { horizontal-stretch: 1; }
         }
+
+        if App.side == Side.playlists: NewPlaylist { }
 
         ListView {
             vertical-stretch: 1;

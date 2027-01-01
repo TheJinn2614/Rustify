@@ -6,7 +6,7 @@ import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Page, Icons } from "state.slint";
 import { IconButton, Label, Glass } from "widgets.slint";
-import { Sidebar, SearchBox, PlayerBar, QueuePanel } from "shell.slint";
+import { Sidebar, SearchBox, PlayerBar, QueuePanel, DialogLayer } from "shell.slint";
 import { HomePage } from "home.slint";
 import { TracksPage, SearchPage } from "songs.slint";
 import { SettingsPage } from "settings.slint";
@@ -132,6 +132,13 @@ export component MainWindow inherits Window {
         pointer-event(event) => {
             if event.kind == PointerEventKind.up { App.setting-changed(); }
         }
+    }
+
+    if App.dialog-open: DialogLayer { width: 100%; height: 100%; }
+    property <bool> dialog-open: App.dialog-open;
+    changed dialog-open => {
+        // Hands the keyboard back to the player.
+        if !self.dialog-open { keys.focus(); }
     }
 }
 

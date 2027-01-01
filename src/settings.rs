@@ -17,6 +17,16 @@ pub enum Background {
     Picture,
 }
 
+/// What the sidebar lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    #[default]
+    Playlists,
+    Artists,
+    Albums,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -27,13 +37,14 @@ pub struct Settings {
     pub visualizer: bool,
     pub animations: bool,
     pub close_to_tray: bool,
-    pub light_renderer: bool,
+    /// Look for missing covers on the internet.
+    pub find_covers: bool,
     pub volume: u8,
     pub shuffled: bool,
     pub repeat: Repeat,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
-    pub show_albums: bool,
+    pub side: Side,
     pub last_track: Option<i64>,
     pub look: Look,
 }
@@ -47,13 +58,13 @@ impl Default for Settings {
             visualizer: true,
             animations: true,
             close_to_tray: false,
-            light_renderer: false,
+            find_covers: true,
             volume: 60,
             shuffled: false,
             repeat: Repeat::Off,
             sidebar_open: true,
             sidebar_width: 262.0,
-            show_albums: false,
+            side: Side::Playlists,
             last_track: None,
             look: Look::default(),
         }

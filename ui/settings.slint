@@ -237,9 +237,9 @@ export component SettingsPage inherits ScrollView {
                 changed-by-user => { App.setting-changed(); }
             }
             SwitchRow {
-                title: "Light renderer";
-                note: "Uses less memory but turns the frosted glass off. Applies after a restart";
-                checked <=> App.light-renderer;
+                title: "Find missing covers online";
+                note: "Sends the title and artist to Deezer or Apple. Your music files are never changed";
+                checked <=> App.find-covers;
                 changed-by-user => { App.setting-changed(); }
             }
             HorizontalLayout {
