@@ -70,8 +70,13 @@ when the mouse rests. A setting keeps the background still.
 Lyrics come from the song's file or an `.lrc` file next to it, and otherwise from
 [LRCLIB](https://lrclib.net), a free library. They are only shown if they surely belong to the song. Click
 a line to jump to it, or scroll to read ahead. If there are none, *Find on Genius* opens the song in your
-browser. Copy the whole page there (`Ctrl+A`, `Ctrl+C`) and Rustify picks out the lyrics and keeps them. These
-don't scroll with the song. The clipboard is only looked at after you press that button, for five minutes at most.
+browser. Copy the whole page there (`Ctrl+A`, `Ctrl+C`) and Rustify picks out the lyrics and keeps them. The
+clipboard is only looked at after you press that button, for five minutes at most.
+
+Lyrics without times, such as those from Genius, can be synced: press *Sync to the song* below them and Rustify
+listens to the song and times every word. The first time it downloads a small speech model (118 MB in all).
+After that it happens by itself. It runs on your PC in a separate process that ends when it is done. It only
+understands English, and leaves the lyrics alone if it can't make them out, which happens with very distorted vocals.
 
 ### Sound
 
@@ -153,9 +158,10 @@ cargo run --release --bin rustify-cli -- play daft punk
 | `src/scanner.rs`, `src/db.rs` | Library |
 | `src/covers.rs`, `src/online.rs` | Covers, from the files or from the internet |
 | `src/lyrics.rs`, `src/genius.rs` | Lyrics, and finding them on a copied Genius page |
+| `src/sync.rs`, `src/hear.rs` | Working out when each word is sung |
 | `src/stage.rs`, `src/backdrop.rs` | The cover screen's pictures and the blurred background |
 | `src/ytdlp.rs`, `src/download.rs`, `src/remux.rs` | Online search and downloads |
-| `src/tools.rs` | Fetches yt-dlp and Deno |
+| `src/tools.rs` | Fetches yt-dlp, Deno and the speech model |
 | `src/import.rs` | Playlists from Spotify |
 | `src/theme.rs`, `src/settings.rs` | Themes and settings |
 | `installer/`, `.github/workflows/` | The setup file, which GitHub builds |
@@ -170,3 +176,8 @@ SoundCloud or YouTube.
 
 Interface made with [Slint](https://slint.dev), which has its own license. Icons by
 [Lucide](https://lucide.dev) (ISC), font [Inter](https://rsms.me/inter/) (OFL).
+
+Syncing lyrics uses NVIDIA's and Suno's [parakeet-tdt_ctc-110m](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), converted and made smaller by
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), and Microsoft's [ONNX Runtime](https://onnxruntime.ai) (MIT).
+Rustify downloads both when they are first needed.

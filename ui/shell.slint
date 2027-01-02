@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Card, MenuEntry, Page, RepeatMode, Side, StageMode } from "state.slint";
-import { Glass, Label, Icon, IconButton, Cover, Bar, NowPlaying, PillButton, MenuTouch, Chip } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, Cover, Bar, NowPlaying, PillButton, MenuTouch, Chip, SlimScroll } from "widgets.slint";
 
 component NavItem inherits Rectangle {
     in property <image> icon;
@@ -370,9 +370,16 @@ export component Sidebar inherits Glass {
             clicked => { App.open-import(); }
         }
 
-        ListView {
+        Rectangle {
             vertical-stretch: 1;
-            for card in App.library: LibraryItem { width: parent.width; card: card; }
+            view := ListView {
+                width: 100%;
+                height: 100%;
+                vertical-scrollbar-policy: always-off;
+                for card in App.library: LibraryItem { width: parent.width; card: card; }
+            }
+            // On the panel's edge, past its padding.
+            SlimScroll { x: parent.width - self.width + 8px; foot: 0px; room: parent.height; total: view.content-height; offset <=> view.content-y; }
         }
 
         Rectangle { height: 10px; Rectangle { height: 1px; background: Theme.edge; } }

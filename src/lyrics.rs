@@ -14,7 +14,7 @@ use crate::{covers, tags, volume};
 /// People keep adding lyrics, so a miss is looked up again after this long.
 const MISS_LASTS: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// A stretch without singing that is worth showing.
-const BREAK: u32 = 6000;
+pub const BREAK: u32 = 6000;
 /// Timed words only fit a recording of the same length.
 const SAME_LENGTH: f64 = 2.5;
 pub const INSTRUMENTAL: &str = "[instrumental]";
@@ -36,6 +36,8 @@ pub struct Line {
     pub text: String,
     /// In milliseconds, if the lyrics are timed.
     pub start: u32,
+    /// When each of its words begins, if that is known.
+    pub words: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,6 +64,8 @@ struct Shelf {
     own: PathBuf,
     found: PathBuf,
     miss: PathBuf,
+    /// The times Rustify worked out itself.
+    synced: PathBuf,
 }
 
 impl Shelf {
@@ -73,6 +77,7 @@ impl Shelf {
             own: file("own.lrc"),
             found: file("lrc"),
             miss: file("none"),
+            synced: file("sync.lrc"),
         }
     }
 }
@@ -131,9 +136,53 @@ pub fn keep(folder: &Path, track: &Track, text: &str) -> Result<()> {
 /// Forgets what the user pasted or refused, and what was found online.
 pub fn forget(folder: &Path, track: &Track) {
     let shelf = Shelf::of(folder, track);
-    for file in [shelf.own, shelf.found, shelf.miss] {
+    for file in [shelf.own, shelf.found, shelf.miss, shelf.synced] {
         let _ = fs::remove_file(file);
     }
+}
+
+/// What came of working out the times of some lyrics.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Synced {
+    NotTried,
+    /// It couldn't tell when they are sung, or the user didn't like the result.
+    Unsure,
+    Done(Vec<Line>),
+}
+
+/// The times worked out for exactly these lyrics, if they were.
+pub fn synced(folder: &Path, track: &Track, lines: &[Line], timed: bool) -> Synced {
+    let Ok(text) = fs::read_to_string(Shelf::of(folder, track).synced) else {
+        return Synced::NotTried;
+    };
+    let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
+    if first != mark(track, lines, timed) {
+        return Synced::NotTried;
+    }
+    match parse(rest, From::User) {
+        Lyrics::Timed(lines, _) => Synced::Done(lines),
+        _ => Synced::Unsure,
+    }
+}
+
+/// Keeps the times worked out for some lyrics. None if they shouldn't be tried again.
+pub fn keep_synced(
+    folder: &Path,
+    track: &Track,
+    (lines, timed): (&[Line], bool),
+    times: Option<&[Line]>,
+) -> Result<()> {
+    fs::create_dir_all(folder)?;
+    let times = times.map_or(String::new(), |times| write(times, true));
+    let text = format!("{}\n{times}", mark(track, lines, timed));
+    Ok(fs::write(Shelf::of(folder, track).synced, text)?)
+}
+
+/// Tells which words and which recording some times belong to.
+fn mark(track: &Track, lines: &[Line], timed: bool) -> String {
+    let length = track.duration_ms.unwrap_or(0);
+    let text = format!("{length}\n{}", write(lines, timed));
+    format!("[by:Rustify {:016x}]", covers::hash(text.as_bytes()))
 }
 
 /// The best lyrics in the library that are surely this song's.
@@ -216,7 +265,7 @@ pub fn parse(text: &str, from: From) -> Lyrics {
             }
             rest = after.trim_start();
         }
-        let words = without_word_times(rest);
+        let (words, times) = word_times(rest);
         if starts.is_empty() {
             plain.extend(plain_line(&words, plain.last()));
         }
@@ -224,6 +273,7 @@ pub fn parse(text: &str, from: From) -> Lyrics {
             kind: kind(&words),
             text: words.clone(),
             start,
+            words: times.clone(),
         }));
     }
     if timed.iter().any(|line| !line.text.is_empty()) {
@@ -256,6 +306,7 @@ fn plain_line(words: &str, last: Option<&Line>) -> Option<Line> {
         kind: heading.map_or_else(|| kind(words), |_| Kind::Heading),
         text: heading.unwrap_or(words).trim().into(),
         start: 0,
+        words: Vec::new(),
     })
 }
 
@@ -271,13 +322,16 @@ fn kind(words: &str) -> Kind {
 /// Puts the lines in order and marks long stretches without singing.
 fn with_breaks(mut lines: Vec<Line>, offset: i64) -> Vec<Line> {
     for line in &mut lines {
-        line.start = (line.start as i64 - offset).max(0) as u32;
+        for time in line.words.iter_mut().chain([&mut line.start]) {
+            *time = (*time as i64 - offset).max(0) as u32;
+        }
     }
     lines.sort_by_key(|line| line.start);
     let pause = |start| Line {
         kind: Kind::Break,
         text: String::new(),
         start,
+        words: Vec::new(),
     };
     let mut all: Vec<Line> = Vec::with_capacity(lines.len() + 4);
     if lines.first().is_some_and(|line| line.start >= BREAK / 2) {
@@ -312,22 +366,33 @@ fn time(stamp: &str) -> Option<u32> {
     whole.checked_add((part * 1000.0).round() as u32)
 }
 
-/// Some files time every word, as in `<00:12.00> like <00:12.40> this`.
-fn without_word_times(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
+/// Some files time every word, as in `<00:12.00> like <00:12.40> this`. The times only count if
+/// every word has one.
+fn word_times(text: &str) -> (String, Vec<u32>) {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut times = Vec::new();
     let mut rest = text;
-    while let Some(at) = rest.find('<') {
-        kept.push_str(&rest[..at]);
-        rest = match rest[at + 1..].split_once('>') {
-            Some((stamp, after)) if time(stamp).is_some() => after,
-            _ => {
-                kept.push('<');
-                &rest[at + 1..]
-            }
+    let mut waiting = None;
+    loop {
+        // Up to the next time, or to the end.
+        let next = rest.match_indices('<').find_map(|(at, _)| {
+            let (stamp, after) = rest[at + 1..].split_once('>')?;
+            Some((at, time(stamp)?, after))
+        });
+        let words = next.map_or(rest, |(at, ..)| &rest[..at]);
+        for word in words.split_whitespace() {
+            kept.push(word);
+            times.extend(waiting.take());
+        }
+        let Some((_, stamp, after)) = next else {
+            break;
         };
+        (waiting, rest) = (Some(stamp), after);
     }
-    kept.push_str(rest);
-    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+    if times.len() != kept.len() {
+        times.clear();
+    }
+    (kept.join(" "), times)
 }
 
 /// Takes out what websites leave between the words when copying a page.
@@ -354,11 +419,21 @@ fn tidy(text: &str) -> String {
 
 /// The opposite of `parse`, for changing them.
 pub fn write(lines: &[Line], timed: bool) -> String {
+    let stamp = |ms: u32| {
+        let (minutes, ms) = (ms / 60_000, ms % 60_000);
+        format!("{minutes:02}:{:02}.{:02}", ms / 1000, ms % 1000 / 10)
+    };
     let lines = lines.iter().map(|line| match line.kind {
         _ if timed => {
-            let (minutes, ms) = (line.start / 60_000, line.start % 60_000);
-            let (seconds, part) = (ms / 1000, ms % 1000 / 10);
-            format!("[{minutes:02}:{seconds:02}.{part:02}] {}", line.text)
+            let words = line.text.split_whitespace().zip(&line.words);
+            let words: Vec<String> = words
+                .map(|(word, &start)| format!("<{}>{word}", stamp(start)))
+                .collect();
+            let text = match words.is_empty() {
+                true => line.text.clone(),
+                false => words.join(" "),
+            };
+            format!("[{}] {text}", stamp(line.start))
         }
         Kind::Heading => format!("[{}]", line.text),
         _ => line.text.clone(),
@@ -430,6 +505,48 @@ mod tests {
             panic!("not timed");
         };
         assert_eq!(lines[0].start, 500);
+    }
+
+    #[test]
+    fn reads_and_writes_the_times_of_words() {
+        let text = "[00:02.00] <00:02.00>one <00:02.50>two\n[00:04.00] <3 <00:04.50>half";
+        let Lyrics::Timed(lines, _) = parse(text, From::User) else {
+            panic!("not timed");
+        };
+        assert_eq!(lines[0].words, [2000, 2500]);
+        assert_eq!(
+            (lines[1].text.as_str(), lines[1].words.len()),
+            ("<3 half", 0)
+        );
+        assert!(write(&lines, true).starts_with("[00:02.00] <00:02.00>one <00:02.50>two\n"));
+        let Lyrics::Timed(lines, _) = parse(&format!("[offset:500]\n{text}"), From::User) else {
+            panic!("not timed");
+        };
+        assert_eq!(lines[0].words, [1500, 2000]);
+    }
+
+    #[test]
+    fn keeps_times_for_the_words_they_belong_to() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let track = Track {
+            rel_path: "a.mp3".into(),
+            ..Track::default()
+        };
+        let lines = |text| match parse(text, From::User) {
+            Lyrics::Plain(lines, _) | Lyrics::Timed(lines, _) => lines,
+            other => panic!("{other:?}"),
+        };
+        let (plain, timed) = (lines("one two\nthree"), lines("[00:01.00] one two"));
+        let folder = folder.path();
+        assert_eq!(synced(folder, &track, &plain, false), Synced::NotTried);
+        keep_synced(folder, &track, (&plain, false), Some(&timed))?;
+        let found = synced(folder, &track, &plain, false);
+        assert_eq!(found, Synced::Done(timed));
+        let changed = lines("one two\nfour");
+        assert_eq!(synced(folder, &track, &changed, false), Synced::NotTried);
+        keep_synced(folder, &track, (&plain, false), None)?;
+        assert_eq!(synced(folder, &track, &plain, false), Synced::Unsure);
+        Ok(())
     }
 
     #[test]

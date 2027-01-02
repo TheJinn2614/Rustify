@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Card } from "state.slint";
-import { Glass, Label, Icon, IconButton, Cover, PillButton, MenuTouch } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, Cover, PillButton, MenuTouch, SlimScroll } from "widgets.slint";
 
 /// The current cover inside a ring of bars that follow the music.
 component Orb inherits Rectangle {
@@ -225,6 +225,7 @@ component Shelf inherits VerticalLayout {
 
 export component HomePage inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
+    vertical-scrollbar-policy: always-off;
     content-width: self.width;
     content-height: content.preferred-height;
 
@@ -272,4 +273,6 @@ export component HomePage inherits ScrollView {
         if App.recent.length > 0: Shelf { title: "Jump back in"; cards: App.recent; plays: true; available: root.inner; }
         if App.albums.length > 0: Shelf { title: "Albums"; cards: App.albums; available: root.inner; }
     }
+
+    SlimScroll { x: root.width - self.width; y: -root.content-y; room: root.height; total: root.content-height; offset <=> root.content-y; }
 }

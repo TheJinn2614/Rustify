@@ -1,11 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { App, LyricLine, LyricsState, LineKind, StageMode } from "state.slint";
-import { Glass, Label, PillButton, IconButton } from "widgets.slint";
+import { App, LyricLine, LyricsState, LyricsSync, LineKind, StageMode } from "state.slint";
+import { Glass, Icon, Label, PillButton, IconButton } from "widgets.slint";
 
 /// A line whose words light up one after another.
 component SweepingWords inherits FlexboxLayout {
     in property <[string]> words;
+    in property <[int]> times;
     in property <bool> active;
     /// How bright it is without being sung.
     in property <float> light;
@@ -17,7 +18,7 @@ component SweepingWords inherits FlexboxLayout {
         property <float> lit: root.active ? 1 : 0;
         animate lit {
             duration: Theme.animations ? (root.active ? 380ms : 500ms) : 0ms;
-            delay: root.active && Theme.animations ? App.lyrics-sweep * 1ms * i / max(1, root.words.length) : 0ms;
+            delay: root.active && Theme.animations ? (root.times.length > i ? max(0, root.times[i] - App.lyrics-late) * 1ms : App.lyrics-sweep * 1ms * i / max(1, root.words.length)) : 0ms;
             easing: ease-out;
         }
         width: label.preferred-width;
@@ -109,6 +110,7 @@ component TimedLine inherits Rectangle {
             height: self.preferred-height;
             visible: root.split;
             words: root.line.words;
+            times: root.line.times;
             active: root.active;
             light: root.light;
             size: root.backing ? root.size * 0.66 : root.size;
@@ -245,7 +247,7 @@ component PlainLyrics inherits Rectangle {
                 property <length> shown-y: self.y + view.content-y;
                 property <bool> heading: line.kind == LineKind.heading;
                 height: line.text == "" ? root.size * 0.5 : words.preferred-height + root.size * (self.heading ? 0.3 : 0.16);
-                opacity: clamp(min((self.shown-y + self.height) / (root.height * 0.13), (root.height - self.shown-y) / (root.height * 0.2)), 0, 1);
+                opacity: clamp(min((self.shown-y + self.height) / (root.height * 0.13), (root.height - 44px - self.shown-y - self.height) / (root.height * 0.14)), 0, 1);
                 visible: self.opacity > 0;
                 words := Text {
                     x: 0;
@@ -363,6 +365,44 @@ component Editor inherits Glass {
     }
 }
 
+/// Small, as it sits among the icons under the lyrics.
+component SyncButton inherits Rectangle {
+    width: row.preferred-width;
+    height: 30px;
+    border-radius: 15px;
+    background: white.with-alpha(touch.pressed ? 0.24 : touch.has-hover ? 0.2 : 0.13);
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: "Sync to the song";
+    accessible-action-default => { App.start-lyrics-sync(); }
+    row := HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 14px;
+        spacing: 7px;
+        VerticalLayout { alignment: center; Icon { source: @image-url("icons/audio-lines.svg"); size: 15px; tint: white; } }
+        Label { text: App.lyrics-sync == LyricsSync.unsure ? "Sync anyway" : "Sync to the song"; font-size: 12px; font-weight: 600; color: white; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { App.start-lyrics-sync(); } }
+}
+
+component SyncProgress inherits HorizontalLayout {
+    in property <color> tint;
+    private property <float> part: App.lyrics-sync-part;
+    spacing: 12px;
+    animate part { duration: App.lyrics-sync-fetching ? 200ms : 900ms; easing: ease-out; }
+    Label { text: App.lyrics-sync-fetching ? "Getting ready, only this once" : "Listening to the song"; font-size: 12px; color: white.with-alpha(0.72); }
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 120px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: white.with-alpha(0.16);
+            Rectangle { x: 0; width: max(parent.height, parent.width * clamp(root.part, 0, 1)); border-radius: 1.5px; background: root.tint.mix(white, 0.4); }
+        }
+    }
+}
+
 export component Lyrics inherits Rectangle {
     in property <color> tint;
     /// From 0 to 1 as the controls fade away.
@@ -372,6 +412,7 @@ export component Lyrics inherits Rectangle {
     private property <length> size: clamp(min(root.width * 0.088, root.height * 0.072), 25px, 76px);
     private property <LyricsState> state: App.lyrics-state;
     private property <bool> has-words: root.state == LyricsState.timed || root.state == LyricsState.plain;
+    private property <bool> syncing: App.lyrics-sync == LyricsSync.working;
     private property <float> shown: App.lyrics-shown && App.stage-text ? 1 : 0;
     animate shown { duration: App.lyrics-shown && App.stage-text ? Theme.slow * 0.8 : Theme.quick * 1.6; easing: ease-in-out; }
 
@@ -415,17 +456,22 @@ export component Lyrics inherits Rectangle {
     }
 
     // Where they are from, and ways to put them right.
-    if root.has-words && !App.lyrics-editing && root.rest < 1: HorizontalLayout {
+    if root.has-words && !App.lyrics-editing && (root.rest < 1 || root.syncing): HorizontalLayout {
         x: 0;
         y: root.height - 32px;
         height: 32px;
         alignment: start;
         spacing: 6px;
-        opacity: (1 - root.rest) * root.shown;
-        Label { text: App.lyrics-from; font-size: 12px; color: white.with-alpha(0.5); }
+        // Stays while there is something to wait for.
+        opacity: (root.syncing ? 1 : 1 - root.rest) * root.shown;
+        if root.syncing: SyncProgress { tint: root.tint; }
+        if !root.syncing: Label { text: App.lyrics-from; font-size: 12px; color: white.with-alpha(0.5); }
         Rectangle { width: 4px; }
-        IconButton { width: 32px; height: 32px; icon: @image-url("icons/pencil.svg"); icon-size: 15px; label: "Edit these lyrics"; clicked => { App.edit-lyrics(); } }
-        IconButton { width: 32px; height: 32px; icon: @image-url("icons/search-x.svg"); icon-size: 15px; label: "These are wrong, take them away"; clicked => { App.refuse-lyrics(); } }
+        if !root.syncing && App.lyrics-sync != LyricsSync.done && root.state == LyricsState.plain: SyncButton { }
+        if !root.syncing && App.lyrics-sync != LyricsSync.done && root.state == LyricsState.timed: IconButton { width: 32px; height: 32px; icon: @image-url("icons/audio-lines.svg"); icon-size: 15px; label: "Out of time? Sync them again"; clicked => { App.start-lyrics-sync(); } }
+        if !root.syncing && App.lyrics-sync == LyricsSync.done: IconButton { width: 32px; height: 32px; icon: @image-url("icons/undo-2.svg"); icon-size: 15px; label: "Out of time? Undo the sync"; clicked => { App.undo-lyrics-sync(); } }
+        if !root.syncing: IconButton { width: 32px; height: 32px; icon: @image-url("icons/pencil.svg"); icon-size: 15px; label: "Edit these lyrics"; clicked => { App.edit-lyrics(); } }
+        if !root.syncing: IconButton { width: 32px; height: 32px; icon: @image-url("icons/search-x.svg"); icon-size: 15px; label: "These are wrong, take them away"; clicked => { App.refuse-lyrics(); } }
     }
 
     if App.lyrics-editing: Editor {

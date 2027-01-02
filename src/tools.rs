@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
 
-use crate::{data_dir, online, ytdlp};
+use crate::{data_dir, hear, online, sync, ytdlp};
 
 /// Sites change all the time, and yt-dlp follows within days.
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -43,6 +43,33 @@ const DENO: Tool = Tool {
     sums: "deno-x86_64-pc-windows-msvc.zip.sha256sum",
 };
 
+/// A part of what listens to songs. Always the same version, so its checksum is known.
+struct Part {
+    address: &'static str,
+    sum: &'static str,
+    /// In bytes, to show how far the download is.
+    size: u64,
+    /// The files needed from it, each with the folders it is in.
+    files: &'static [&'static str],
+}
+
+/// Runs the speech model. Microsoft puts the same file into its Python package, which is a
+/// fifth the size of its other downloads.
+const RUNTIME: Part = Part {
+    address: "https://files.pythonhosted.org/packages/c0/b4/569d298f9fc4d286c11c45e85d9ffa9e877af12ace98af8cab52396e8f46/onnxruntime-1.23.2-cp312-cp312-win_amd64.whl",
+    sum: "25de5214923ce941a3523739d34a520aac30f21e631de53bba9174dc9c004435",
+    size: 13_470_528,
+    files: &["onnxruntime/capi/onnxruntime.dll"],
+};
+
+/// NVIDIA's and Suno's speech model, made smaller by the sherpa-onnx project.
+const MODEL: Part = Part {
+    address: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2",
+    sum: "17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b",
+    size: 104_337_827,
+    files: &[sync::PIECES, hear::MODEL],
+};
+
 /// Held while anything is being fetched or replaced.
 static BUSY: Mutex<()> = Mutex::new(());
 
@@ -62,6 +89,111 @@ pub fn get_ytdlp() -> Result<PathBuf> {
 /// The same for the JavaScript engine.
 pub fn get_deno() -> Result<PathBuf> {
     DENO.get().context("could not get Deno")
+}
+
+fn listener_folder() -> Result<PathBuf> {
+    Ok(data_dir()?.join("tools").join("listener"))
+}
+
+/// The folder with what listens to songs, if it was fetched before.
+pub fn listener() -> Option<PathBuf> {
+    let folder = listener_folder().ok()?;
+    let parts = [hear::LIBRARY, sync::PIECES, hear::MODEL];
+    let whole = parts.iter().all(|file| folder.join(file).is_file());
+    whole.then_some(folder)
+}
+
+/// The same, fetching it first if needed. `progress` runs from 0 to 1.
+pub fn get_listener(mut progress: impl FnMut(f32)) -> Result<PathBuf> {
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(folder) = listener() {
+        return Ok(folder);
+    }
+    let folder = listener_folder()?;
+    std::fs::create_dir_all(&folder)?;
+    let total = (RUNTIME.size + MODEL.size) as f32;
+    let mut before = 0;
+    for part in [&RUNTIME, &MODEL] {
+        let download = folder.join("download.part");
+        let step = |bytes: u64| progress((before + bytes) as f32 / total);
+        let result = fetch_to(part.address, &download, part.sum, step)
+            .and_then(|()| part.unpack(&download, &folder));
+        let _ = std::fs::remove_file(&download);
+        result?;
+        before += part.size;
+    }
+    listener().context("the download did not contain it")
+}
+
+impl Part {
+    fn unpack(&self, archive: &Path, folder: &Path) -> Result<()> {
+        let name = |file: &str| file.rsplit('/').next().unwrap_or_default().to_string();
+        if !self.address.ends_with(".bz2") {
+            for file in self.files {
+                unpack(archive, folder, file)?;
+                let own = folder.join(name(file));
+                std::fs::rename(folder.join(file), own)?;
+                if let Some((top, _)) = file.split_once('/') {
+                    let _ = std::fs::remove_dir_all(folder.join(top));
+                }
+            }
+            return Ok(());
+        }
+        let file = std::io::BufReader::new(std::fs::File::open(archive)?);
+        let mut reader = bzip2::read::BzDecoder::new(file);
+        let mut left = self.files.len();
+        // A tar file is a row of files, each after a block that says its name and size.
+        let mut block = [0u8; 512];
+        while left > 0 {
+            reader.read_exact(&mut block)?;
+            let text = |range: std::ops::Range<usize>| {
+                let text = String::from_utf8_lossy(&block[range]).into_owned();
+                text.split('\0')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            };
+            let size = u64::from_str_radix(&text(124..136), 8).context("a damaged archive")?;
+            let file = name(&text(0..100));
+            let mut content = reader.by_ref().take(size);
+            if self.files.contains(&file.as_str()) {
+                // Under another name until it is whole.
+                let part = folder.join(format!("{file}.part"));
+                std::io::copy(&mut content, &mut std::fs::File::create(&part)?)?;
+                std::fs::rename(part, folder.join(file))?;
+                left -= 1;
+            } else {
+                std::io::copy(&mut content, &mut std::io::sink())?;
+            }
+            let padding = size.next_multiple_of(512) - size;
+            std::io::copy(&mut reader.by_ref().take(padding), &mut std::io::sink())?;
+        }
+        Ok(())
+    }
+}
+
+/// Downloads a file and makes sure it is the right one. `progress` gets the bytes so far.
+fn fetch_to(address: &str, to: &Path, wanted: &str, mut progress: impl FnMut(u64)) -> Result<()> {
+    let mut reader = online::big_file(address)?;
+    let mut file = std::fs::File::create(to)?;
+    let mut hash = Sha256::new();
+    let mut block = vec![0; 64 * 1024];
+    let mut bytes = 0;
+    loop {
+        let read = reader.read(&mut block)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&block[..read]);
+        file.write_all(&block[..read])?;
+        bytes += read as u64;
+        progress(bytes);
+    }
+    file.sync_all()?;
+    let found: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    ensure!(found == wanted, "the download is damaged");
+    Ok(())
 }
 
 /// Brings our own copies up to date, at most once a day. Meant for a background thread.
@@ -137,7 +269,8 @@ impl Tool {
         let sums = online::text(&format!("{}/{}", self.page, self.sums))?;
         let wanted = checksum(&sums, self.file).context("no checksum for it")?;
         let download = folder.join(format!("{}.part", self.file));
-        let result = self.download(&download, &wanted).and_then(|()| {
+        let address = format!("{}/{}", self.page, self.file);
+        let result = fetch_to(&address, &download, &wanted, |_| ()).and_then(|()| {
             if self.file.ends_with(".zip") {
                 unpack(&download, folder, self.program)?;
             } else {
@@ -150,25 +283,6 @@ impl Tool {
         result?;
         ensure!(own.is_file(), "the download did not contain it");
         Ok(own)
-    }
-
-    fn download(&self, to: &Path, wanted: &str) -> Result<()> {
-        let mut reader = online::big_file(&format!("{}/{}", self.page, self.file))?;
-        let mut file = std::fs::File::create(to)?;
-        let mut hash = Sha256::new();
-        let mut block = vec![0; 64 * 1024];
-        loop {
-            let read = reader.read(&mut block)?;
-            if read == 0 {
-                break;
-            }
-            hash.update(&block[..read]);
-            file.write_all(&block[..read])?;
-        }
-        file.sync_all()?;
-        let found: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        ensure!(found == wanted, "the download is damaged");
-        Ok(())
     }
 }
 

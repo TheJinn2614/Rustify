@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Loudness, EqPreset } from "state.slint";
-import { Glass, Label, Icon, IconButton, Bar, Switch, SwitchRow, Chip } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, Bar, Switch, SwitchRow, Chip, SlimScroll } from "widgets.slint";
 
 /// The curve, with a point on it for every band that can be dragged up and down.
 component EqualizerGraph inherits Rectangle {
@@ -264,15 +264,17 @@ export component SoundPanel inherits Rectangle {
             Label { horizontal-stretch: 1; text: "Sound"; font-family: Theme.display-font; font-size: 18px; font-weight: 700; }
             IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.sound-open = false; } }
         }
-        ScrollView {
+        view := ScrollView {
             x: 20px;
             y: 54px;
             width: parent.width - 28px;
             height: parent.height - 56px;
             horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: always-off;
             content-width: self.width;
             content-height: content.preferred-height;
             content := SoundControls { x: 0; y: 0; width: 390px; padding-bottom: 12px; }
         }
+        SlimScroll { x: parent.width - self.width - 4px; y: 54px; foot: 12px; room: view.height; total: view.content-height; offset <=> view.content-y; }
     }
 }

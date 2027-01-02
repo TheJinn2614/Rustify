@@ -1,12 +1,12 @@
-The sound update: every song equally loud, crossfade, an equalizer, a sleep timer, and your music on Discord.
+Lyrics that don't move now come alive: Rustify listens to the song and lights up every word as it is sung.
 
 **To install or update,** download `Rustify-Setup.exe` below and run it. Your playlists and settings stay. Windows may warn about it because it isn't signed. Choose *More info*, then *Run anyway*. It needs 64-bit Windows 10 or 11.
 
 ### New
-- **A sound panel,** behind the new button next to the volume. It holds everything below and is in the settings too.
-- **Equalizer** with ten bands. Drag the curve, pick a preset or save your own. Boosting never distorts. A playlist, album or artist can have a sound of its own.
-- **Crossfade** of up to 12 seconds. It skips silence at the end of songs, and leaves albums that play in order alone.
-- **Even volume:** songs are measured once in the background and played equally loud, without squashing them. This is on from the start, and your files aren't changed.
-- **Sleep timer** that fades the music out, or stops after the song.
-- **Clear glass,** a new theme that takes its colours from the cover of whatever is playing. The title bar now follows the cover screen too.
-- **Discord:** turn it on in the settings to show the song, cover and progress on your profile.
+- **Lyrics sync themselves.** Open a song whose lyrics stand still, such as ones you copied from Genius, and press *Sync to the song*. The first time it downloads what it needs (118 MB). After that every song does it by itself, in a few seconds.
+- It works word by word, on your PC only, and uses no memory once it is done. If it can't make out the words it says so and leaves the lyrics as they are. It only understands English.
+- Lyrics found online that are out of time can be synced again with the button below them, and undone.
+
+### Better
+- The scrollbar sits at the edge, ends above the player and grows when you point at it.
+- `.lrc` files that time every word now light up at those times.

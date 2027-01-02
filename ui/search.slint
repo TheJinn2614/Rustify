@@ -1,7 +1,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App } from "state.slint";
-import { Label, IconButton, PillButton } from "widgets.slint";
+import { Label, IconButton, PillButton, SlimScroll } from "widgets.slint";
 import { SongRow, SongList } from "songs.slint";
 import { OnlineRow } from "online.slint";
 
@@ -18,6 +18,7 @@ component MixedResults inherits ScrollView {
     private property <int> mine: max(0, App.songs.length - 1);
 
     content-width: self.visible-width;
+    vertical-scrollbar-policy: always-off;
     content-height: layout.preferred-height;
 
     layout := VerticalLayout {
@@ -38,6 +39,7 @@ component MixedResults inherits ScrollView {
         if App.online-note != "": Label { height: 34px; text: App.online-note; color: Theme.muted; }
         Rectangle { height: 110px; }
     }
+    SlimScroll { x: root.width - self.width; y: -root.content-y; room: root.height; total: root.content-height; offset <=> root.content-y; }
 }
 
 export component SearchPage inherits VerticalLayout {
@@ -84,13 +86,15 @@ export component SearchPage inherits VerticalLayout {
     if !App.online && App.songs.length > 0: SongList { }
     if App.online && !App.online-is-list: MixedResults { }
     if App.online && App.online-is-list: Rectangle {
-        ListView {
+        view := ListView {
             width: 100%;
             height: 100%;
+            vertical-scrollbar-policy: always-off;
             for song in App.online-songs: Rectangle {
                 height: song.row < 0 ? 120px : 58px;
                 if song.row >= 0: OnlineRow { width: parent.width; song: song; web: true; }
             }
         }
+        SlimScroll { x: parent.width - self.width; room: parent.height; total: view.content-height; offset <=> view.content-y; }
     }
 }

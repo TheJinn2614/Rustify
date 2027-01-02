@@ -142,6 +142,8 @@ pub struct Settings {
     pub find_covers: bool,
     /// Look for lyrics on the internet.
     pub find_lyrics: bool,
+    /// Work out the times of lyrics that have none, once what it takes was downloaded.
+    pub sync_lyrics: bool,
     pub find_updates: bool,
     pub volume: u8,
     pub shuffled: bool,
@@ -170,6 +172,7 @@ impl Default for Settings {
             close_to_tray: false,
             find_covers: true,
             find_lyrics: true,
+            sync_lyrics: true,
             find_updates: true,
             volume: 60,
             shuffled: false,

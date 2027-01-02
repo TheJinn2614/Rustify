@@ -2,7 +2,12 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
-    let result = if std::env::args().any(|argument| argument == "--install") {
+    let asked = |for_what: &str| std::env::args().any(|argument| argument == for_what);
+    if asked(rustify::sync::ARGUMENT) {
+        // Nobody sees this process, so whoever started it deals with its errors.
+        std::process::exit(rustify::sync::serve().is_err() as i32);
+    }
+    let result = if asked("--install") {
         rustify::install::run()
     } else {
         rustify::app::run()

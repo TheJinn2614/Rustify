@@ -193,6 +193,8 @@ struct App {
     sound: SoundView,
     /// Waiting for the user to copy them.
     wanted_lyrics: Option<lyrics::Wanted>,
+    /// The song whose lyrics are being given their times.
+    syncing: Option<i64>,
 
     songs: Rc<SongModel>,
     queue: Rc<SongModel>,
@@ -297,6 +299,7 @@ impl App {
             lyrics: LyricsView::default(),
             sound,
             wanted_lyrics: None,
+            syncing: None,
             importer: Importer::new(online.import_rows()),
             online,
             ui,
@@ -330,6 +333,7 @@ impl App {
         state.set_stage_motion(self.settings.stage_motion);
         state.set_find_covers(self.settings.find_covers);
         state.set_find_lyrics(self.settings.find_lyrics);
+        state.set_sync_lyrics(self.settings.sync_lyrics);
         state.set_find_updates(self.settings.find_updates);
         state.set_sidebar_open(self.settings.sidebar_open);
         state.set_sidebar_width(self.settings.sidebar_width.clamp(220.0, 420.0));
@@ -423,6 +427,11 @@ impl App {
             on_save_lyrics(text) => |app, text: slint::SharedString| app.save_lyrics(&text);
             on_refuse_lyrics() => |app| app.save_lyrics("");
             on_look_up_lyrics() => |app| app.look_up_lyrics();
+            on_start_lyrics_sync() => |app| {
+                let anyway = app.state().get_lyrics_sync() == ui::LyricsSync::Unsure;
+                app.sync_lyrics(anyway);
+            };
+            on_undo_lyrics_sync() => |app| app.unsync_lyrics();
             on_open_update() => |app| window::open_page(&app.state().get_update_page());
             on_move_in_list(from, to) => |app, from: i32, to: i32| {
                 app.move_in_list(from as usize, to as usize);
@@ -616,6 +625,7 @@ impl App {
                 app.settings.close_to_tray = tray;
                 app.settings.stage_motion = stage_motion;
                 app.settings.find_lyrics = lyrics;
+                app.settings.sync_lyrics = app.state().get_sync_lyrics();
                 if updates != app.settings.find_updates {
                     app.settings.find_updates = updates;
                     app.look_for_update();

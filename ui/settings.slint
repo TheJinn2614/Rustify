@@ -1,7 +1,7 @@
 import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, ThemeCard, Background, DiscordLine } from "state.slint";
-import { Glass, Label, Icon, IconButton, PillButton, Bar, SwitchRow, Chip } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, PillButton, Bar, SwitchRow, Chip, SlimScroll } from "widgets.slint";
 import { SoundControls } from "sound.slint";
 
 component Section inherits Glass {
@@ -105,6 +105,7 @@ component ThemeTile inherits Rectangle {
 
 export component SettingsPage inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
+    vertical-scrollbar-policy: always-off;
     content-width: self.width;
     content-height: content.preferred-height;
 
@@ -274,6 +275,12 @@ export component SettingsPage inherits ScrollView {
                 changed-by-user => { App.setting-changed(); }
             }
             SwitchRow {
+                title: "Sync lyrics that don't move";
+                note: "Listens to the song on your PC to time every word. English only, and needs one 118 MB download, which starts when you first press Sync";
+                checked <=> App.sync-lyrics;
+                changed-by-user => { App.setting-changed(); }
+            }
+            SwitchRow {
                 title: "Tell me about new versions";
                 note: "Asks GitHub once when Rustify starts";
                 checked <=> App.find-updates;
@@ -308,4 +315,6 @@ export component SettingsPage inherits ScrollView {
             }
         }
     }
+
+    SlimScroll { x: root.width - self.width; y: -root.content-y; room: root.height; total: root.content-height; offset <=> root.content-y; }
 }

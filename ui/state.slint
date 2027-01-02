@@ -47,12 +47,17 @@ export struct StageArt {
 
 export enum LyricsState { empty, looking, none, unreachable, instrumental, timed, plain }
 
+/// Giving lyrics their times: possible, being done, done, or tried without success.
+export enum LyricsSync { offer, working, done, unsure }
+
 export enum LineKind { words, backing, heading, pause }
 
 export struct LyricLine {
     text: string,
     /// The text in pieces that light up one after another. None if it can't be split.
     words: [string],
+    /// Milliseconds from the start of the line to each word, if that is known.
+    times: [int],
     kind: LineKind,
 }
 
@@ -329,6 +334,8 @@ export global App {
     in property <int> lyrics-line: -1;
     /// Milliseconds its words take to light up.
     in property <float> lyrics-sweep;
+    /// Milliseconds into the line when it lit up.
+    in property <int> lyrics-late;
     /// How much of a stretch without singing is over, from 0 to 1.
     in property <float> lyrics-pause;
     /// Off while they change.
@@ -350,6 +357,13 @@ export global App {
     /// They are wrong, so this song shows none.
     callback refuse-lyrics();
     callback look-up-lyrics();
+    in property <LyricsSync> lyrics-sync;
+    /// Whether what it takes is still being downloaded, and how much of that or of the song is done.
+    in property <bool> lyrics-sync-fetching;
+    in property <float> lyrics-sync-part;
+    in-out property <bool> sync-lyrics: true;
+    callback start-lyrics-sync();
+    callback undo-lyrics-sync();
 
     // Sound
     in-out property <bool> sound-open;

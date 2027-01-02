@@ -1,7 +1,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Song } from "state.slint";
-import { Glass, Label, Icon, IconButton, Cover, NowPlaying, PillButton } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, Cover, NowPlaying, PillButton, SlimScroll } from "widgets.slint";
 
 export component SongRow inherits Rectangle {
     in property <Song> song;
@@ -130,14 +130,16 @@ export component SongRow inherits Rectangle {
 }
 
 export component SongList inherits Rectangle {
-    ListView {
+    view := ListView {
         width: 100%;
         height: 100%;
+        vertical-scrollbar-policy: always-off;
         for song in App.songs: Rectangle {
             height: song.id < 0 ? 120px : 58px;
             if song.id >= 0: SongRow { width: parent.width; song: song; }
         }
     }
+    SlimScroll { x: parent.width - self.width; room: root.height; total: view.content-height; offset <=> view.content-y; }
 }
 
 /// A playlist whose songs can be dragged. One touch area covers them all, and only the rows on
@@ -176,6 +178,7 @@ component MovableList inherits Rectangle {
         height: 100%;
         content-width: self.width;
         content-height: root.count * root.row-height + 120px;
+        vertical-scrollbar-policy: always-off;
         for slot in ceil(root.height / root.row-height) + 2: slot-row := Rectangle {
             private property <int> at: root.first-row + slot;
             x: 0;
@@ -266,6 +269,8 @@ component MovableList inherits Rectangle {
         border-radius: Theme.small-radius;
         SongRow { x: 0; y: 0; width: parent.width + 14px; song: App.songs[root.pressed-row]; passive: true; }
     }
+
+    SlimScroll { x: parent.width - self.width; room: root.height; total: view.content-height; offset <=> view.content-y; }
 }
 
 /// A button that opens into a box for searching the list.

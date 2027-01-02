@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Song } from "state.slint";
-import { Glass, Label, Icon, IconButton, Cover } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, Cover, SlimScroll } from "widgets.slint";
 
 component QueueRow inherits Rectangle {
     in property <Song> song;
@@ -103,6 +103,7 @@ component QueueList inherits Rectangle {
         height: 100%;
         content-width: self.width;
         content-height: max(root.list-height, self.height);
+        vertical-scrollbar-policy: always-off;
 
         if root.queued > 0: Heading { x: 6px; y: 0; height: root.heading-height; text: "Next in queue"; }
         if root.count > root.queued: Heading {
@@ -200,6 +201,8 @@ component QueueList inherits Rectangle {
         border-radius: 1px;
         background: Theme.accent;
     }
+
+    SlimScroll { x: parent.width - self.width; foot: 0px; room: root.height; total: view.content-height; offset <=> view.content-y; }
 }
 
 export component QueuePanel inherits Glass {

@@ -1,6 +1,6 @@
 [package]
 name = "rustify"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 rust-version = "1.95"
 description = "Lightweight local music player for Windows"
@@ -15,11 +15,13 @@ glass = ["slint/renderer-skia"]
 
 [dependencies]
 anyhow = "1"
+bzip2 = "0.6"
 clap = { version = "4.6", features = ["derive"] }
 cpal = "0.18"
 crossterm = "0.29"
 csv = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+libloading = "0.8"
 lofty = "0.26"
 raw-window-handle = "0.6"
 rfd = "0.18"

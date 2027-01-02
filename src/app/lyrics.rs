@@ -1,18 +1,20 @@
 //! The lyrics next to the cover: getting them, and following the song.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{run_while, send_to_app, ui, App};
 use crate::db::Track;
 use crate::genius::{self, Copied, Found};
-use crate::lyrics::{self, From, Kind, Line, Lyrics};
+use crate::lyrics::{self, From, Kind, Line, Lyrics, Synced};
 use crate::online::lead;
 use crate::player::Command;
-use crate::window;
+use crate::{sync, tools, volume, window};
 
 /// A line lights up just before it is sung, which looks more in time than being exact.
 const LEAD: u32 = 180;
@@ -32,6 +34,8 @@ pub struct LyricsView {
     song: Option<i64>,
     lines: Vec<Line>,
     timed: bool,
+    /// The same as they came, if Rustify worked out the times itself.
+    source: Option<(Vec<Line>, bool)>,
 }
 
 /// A song whose lyrics the user went to copy. The music may move on in the meantime.
@@ -64,10 +68,15 @@ impl App {
         let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
         let (folder, online) = (self.data.join("lyrics"), self.settings.find_lyrics);
         std::thread::spawn(move || {
-            let here = |found| {
+            let here = |found: Option<Lyrics>| {
+                let synced = match &found {
+                    Some(Lyrics::Timed(lines, _)) => lyrics::synced(&folder, &track, lines, true),
+                    Some(Lyrics::Plain(lines, _)) => lyrics::synced(&folder, &track, lines, false),
+                    _ => Synced::NotTried,
+                };
                 send_to_app(move |app| {
                     if ASKED.load(Ordering::Relaxed) == asked {
-                        app.show_lyrics(found);
+                        app.show_lyrics(found, synced);
                     }
                 })
             };
@@ -86,23 +95,34 @@ impl App {
         });
     }
 
-    fn show_lyrics(&mut self, found: Option<Lyrics>) {
+    fn show_lyrics(&mut self, found: Option<Lyrics>, synced: Synced) {
         let Some(found) = found else {
             self.state().set_lyrics_shown(true);
             return;
         };
-        let (state, lines, from) = match found {
+        let (mut state, mut lines, from) = match found {
             Lyrics::Timed(lines, from) => (ui::LyricsState::Timed, lines, Some(from)),
             Lyrics::Plain(lines, from) => (ui::LyricsState::Plain, lines, Some(from)),
             Lyrics::Instrumental => (ui::LyricsState::Instrumental, Vec::new(), None),
             Lyrics::None => (ui::LyricsState::None, Vec::new(), None),
             Lyrics::Unreachable => (ui::LyricsState::Unreachable, Vec::new(), None),
         };
+        let unsure = synced == Synced::Unsure;
+        let mut source = None;
+        if let Synced::Done(times) = synced {
+            source = Some((lines, state == ui::LyricsState::Timed));
+            (state, lines) = (ui::LyricsState::Timed, times);
+        }
         let rows: Vec<ui::LyricLine> = lines
             .iter()
             .map(|line| ui::LyricLine {
                 text: line.text.as_str().into(),
                 words: pieces(&line.text),
+                times: ModelRc::from(Rc::new(VecModel::from_iter(
+                    line.words
+                        .iter()
+                        .map(|at| at.saturating_sub(line.start) as i32),
+                ))),
                 kind: match line.kind {
                     Kind::Line => ui::LineKind::Words,
                     Kind::Backing => ui::LineKind::Backing,
@@ -113,22 +133,105 @@ impl App {
             .collect();
         self.lyrics.timed = state == ui::LyricsState::Timed;
         self.lyrics.lines = lines;
+        self.lyrics.source = source;
         let app = self.state();
         // First, so the line being sung is where it belongs from the start.
         app.set_lyrics_line(-1);
         self.follow_lyrics();
         let app = self.state();
         app.set_lyrics(ModelRc::from(Rc::new(VecModel::from(rows))));
-        app.set_lyrics_from(
-            match from {
-                Some(From::User) => "Added by you",
-                Some(From::File) => "From the file",
-                _ => "From LRCLIB",
-            }
-            .into(),
-        );
+        let from = match from {
+            Some(From::User) => "Added by you",
+            Some(From::File) => "From the file",
+            _ => "From LRCLIB",
+        };
+        let synced = self.lyrics.source.is_some();
+        let by_us = if synced { ", synced by Rustify" } else { "" };
+        app.set_lyrics_from(format!("{from}{by_us}").into());
         app.set_lyrics_state(state);
         app.set_lyrics_shown(true);
+        self.show_sync(unsure);
+        // Once the user said yes to the download, the rest goes by itself.
+        let plain = state == ui::LyricsState::Plain;
+        if plain && !unsure && self.settings.sync_lyrics && tools::listener().is_some() {
+            self.sync_lyrics(false);
+        }
+    }
+
+    /// Shows how the current song's lyrics get, or got, their times.
+    fn show_sync(&self, unsure: bool) {
+        let app = self.state();
+        app.set_lyrics_sync(match &self.syncing {
+            Some(song) if Some(*song) == self.lyrics.song => ui::LyricsSync::Working,
+            _ if self.lyrics.source.is_some() => ui::LyricsSync::Done,
+            _ if unsure => ui::LyricsSync::Unsure,
+            _ => ui::LyricsSync::Offer,
+        });
+    }
+
+    /// Works out when the current song's lyrics are sung, one song at a time.
+    /// `anyway` takes even a result it isn't sure of.
+    pub(super) fn sync_lyrics(&mut self, anyway: bool) {
+        let track = self.current.clone();
+        let Some(track) = track.filter(|track| Some(track.id) == self.lyrics.song) else {
+            return;
+        };
+        if self.syncing.is_some() || self.lyrics.source.is_some() || self.lyrics.lines.is_empty() {
+            return;
+        }
+        self.syncing = Some(track.id);
+        self.show_sync(false);
+        self.show_sync_part(track.id, tools::listener().is_none(), 0.0);
+        let (lines, timed) = (self.lyrics.lines.clone(), self.lyrics.timed);
+        let folder = self.data.join("lyrics");
+        std::thread::spawn(move || {
+            let result = sync_song(&folder, &track, (&lines, timed), anyway);
+            send_to_app(move |app| app.synced(track.id, result));
+        });
+    }
+
+    fn synced(&mut self, song: i64, result: anyhow::Result<bool>) {
+        self.syncing = None;
+        let here = self.lyrics.song == Some(song);
+        match result {
+            Ok(true) if here && !self.state().get_lyrics_editing() => self.load_lyrics(false),
+            Ok(found) => {
+                self.show_sync(here && !found);
+                if here && !found {
+                    self.toast("Couldn't hear these words well enough to sync them");
+                }
+                // The music moved on while this was busy.
+                let waiting = !here && self.state().get_lyrics_state() == ui::LyricsState::Plain;
+                if waiting && !self.state().get_lyrics_editing() {
+                    self.load_lyrics(false);
+                }
+            }
+            Err(error) => {
+                self.show_sync(false);
+                self.toast(&format!("Could not sync the lyrics: {error:#}"));
+            }
+        }
+    }
+
+    fn show_sync_part(&self, song: i64, fetching: bool, part: f32) {
+        if self.lyrics.song == Some(song) {
+            let app = self.state();
+            app.set_lyrics_sync_fetching(fetching);
+            app.set_lyrics_sync_part(part);
+        }
+    }
+
+    /// Goes back to the lyrics as they came. Not tried again unless the user asks.
+    pub(super) fn unsync_lyrics(&mut self) {
+        let track = self.current.clone();
+        let track = track.filter(|track| Some(track.id) == self.lyrics.song);
+        if let (Some(track), Some((lines, timed))) = (track, &self.lyrics.source) {
+            let source = (lines.as_slice(), *timed);
+            match lyrics::keep_synced(&self.data.join("lyrics"), &track, source, None) {
+                Ok(()) => self.load_lyrics(false),
+                Err(error) => self.toast(&format!("Could not change the lyrics: {error:#}")),
+            }
+        }
     }
 
     pub(super) fn clear_lyrics(&mut self) {
@@ -155,6 +258,10 @@ impl App {
         let app = self.ui.global::<ui::App>();
         let shown = line.map_or(-1, |line| line as i32);
         if app.get_lyrics_line() != shown {
+            // How far into the line the song is already, such as after a jump.
+            app.set_lyrics_late(line.map_or(0, |line| {
+                (now + LEAD).saturating_sub(lines[line].start) as i32
+            }));
             app.set_lyrics_sweep(line.map_or(0.0, |line| {
                 let next = lines.get(line + 1).map_or(u32::MAX, |next| next.start);
                 ((next - lines[line].start) as f32 * 0.45).min(1500.0)
@@ -253,7 +360,12 @@ impl App {
     }
 
     pub(super) fn edit_lyrics(&mut self) {
-        let text = lyrics::write(&self.lyrics.lines, self.lyrics.timed);
+        // The times that were worked out follow by themselves, so only the words need changing.
+        let (lines, timed) = match &self.lyrics.source {
+            Some((lines, timed)) => (lines, *timed),
+            None => (&self.lyrics.lines, self.lyrics.timed),
+        };
+        let text = lyrics::write(lines, timed);
         let app = self.state();
         app.set_lyrics_draft(text.into());
         app.set_lyrics_editing(true);
@@ -299,6 +411,37 @@ impl App {
             self.load_lyrics(true);
         }
     }
+}
+
+/// Returns whether it could tell when the words are sung.
+fn sync_song(
+    folder: &Path,
+    track: &Track,
+    (lines, timed): (&[Line], bool),
+    anyway: bool,
+) -> anyhow::Result<bool> {
+    let drive = volume::online().remove(&track.volume);
+    let song = drive
+        .context("its drive is not there")?
+        .join(&track.rel_path);
+    let show = |fetching| {
+        let (song, mut shown) = (track.id, 0.0);
+        move |part: f32| {
+            // Not more often than can be seen.
+            if part - shown >= 0.01 {
+                shown = part;
+                send_to_app(move |app| app.show_sync_part(song, fetching, part));
+            }
+        }
+    };
+    let listener = tools::get_listener(show(true)).context("the download failed")?;
+    send_to_app({
+        let song = track.id;
+        move |app| app.show_sync_part(song, false, 0.0)
+    });
+    let times = sync::run(&listener, &song, lines, anyway, show(false))?;
+    lyrics::keep_synced(folder, track, (lines, timed), times.as_deref())?;
+    Ok(times.is_some())
 }
 
 /// The words of a line, if it is written with spaces and from left to right.

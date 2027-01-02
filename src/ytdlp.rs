@@ -592,15 +592,15 @@ fn explain(errors: &str) -> String {
 }
 
 /// A child process that ends, along with everything it started, when this is dropped.
-struct Running {
-    child: Child,
+pub struct Running {
+    pub child: Child,
     #[cfg(windows)]
     _job: Option<windows::core::Owned<windows::Win32::Foundation::HANDLE>>,
 }
 
 impl Running {
     #[cfg(windows)]
-    fn start(command: &mut Command) -> Result<Self> {
+    pub fn start(command: &mut Command) -> Result<Self> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::*;
@@ -627,7 +627,7 @@ impl Running {
     }
 
     #[cfg(not(windows))]
-    fn start(command: &mut Command) -> Result<Self> {
+    pub fn start(command: &mut Command) -> Result<Self> {
         Ok(Self {
             child: command.spawn()?,
         })

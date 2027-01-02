@@ -263,6 +263,61 @@ export component SwitchRow inherits HorizontalLayout {
     }
 }
 
+/// A scrollbar for the right edge of a list: a thin line that grows under the mouse. The list's own
+/// one is turned off, as that would go on behind the player bar.
+export component SlimScroll inherits Rectangle {
+    /// The list's height, and that of everything in it.
+    in property <length> room;
+    in property <length> total;
+    /// How far it is scrolled, which is never above 0.
+    in-out property <length> offset;
+    /// Space to leave at the bottom.
+    in property <length> foot: 94px;
+
+    private property <length> most: max(0px, root.total - root.room);
+    private property <length> thumb: clamp(root.height * (root.room / max(1px, root.total)), 40px, max(40px, root.height));
+    private property <bool> lit: touch.has-hover || touch.pressed;
+    private property <length> grab;
+
+    y: 0;
+    width: 14px;
+    height: root.room - root.foot;
+    visible: root.most > 1px && root.height > 60px;
+
+    // Where it can go, only while the mouse is there.
+    Rectangle {
+        x: parent.width - self.width;
+        width: 8px;
+        border-radius: 4px;
+        background: Theme.text.with-alpha(0.08);
+        opacity: root.lit ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+    }
+    Rectangle {
+        x: parent.width - self.width;
+        y: (root.height - self.height) * clamp(-root.offset / max(1px, root.most), 0, 1);
+        width: root.lit ? 8px : 3px;
+        height: root.thumb;
+        border-radius: self.width / 2;
+        background: Theme.text.with-alpha(touch.pressed ? 0.6 : root.lit ? 0.45 : 0.24);
+        animate width, background { duration: Theme.quick; }
+    }
+    touch := TouchArea {
+        private property <length> start: (root.height - root.thumb) * clamp(-root.offset / max(1px, root.most), 0, 1);
+        function follow() {
+            root.offset = -root.most * clamp((self.mouse-y - root.grab) / max(1px, root.height - root.thumb), 0, 1);
+        }
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                // Grabs the handle where it is, or brings its middle to the mouse.
+                root.grab = self.mouse-y >= self.start && self.mouse-y <= self.start + root.thumb ? self.mouse-y - self.start : root.thumb / 2;
+                self.follow();
+            }
+        }
+        moved => { if self.pressed { self.follow(); } }
+    }
+}
+
 /// A cover, or a coloured tile while there is none.
 export component Cover inherits Rectangle {
     in property <image> source;
