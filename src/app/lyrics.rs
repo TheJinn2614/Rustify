@@ -2,11 +2,13 @@
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use super::{send_to_app, ui, App};
+use super::{run_while, send_to_app, ui, App};
+use crate::db::Track;
+use crate::genius::{self, Copied, Found};
 use crate::lyrics::{self, From, Kind, Line, Lyrics};
 use crate::online::lead;
 use crate::player::Command;
@@ -17,6 +19,10 @@ const LEAD: u32 = 180;
 /// Songs that are skipped sooner aren't worth asking the internet about.
 const SETTLE: Duration = Duration::from_millis(350);
 
+/// How long a copied Genius page is waited for, and how often the clipboard is checked.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
+const CHECK_COPY: u64 = 400;
+
 /// Counts up with every song looked up, so late answers can be told apart.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
@@ -26,6 +32,16 @@ pub struct LyricsView {
     song: Option<i64>,
     lines: Vec<Line>,
     timed: bool,
+}
+
+/// A song whose lyrics the user went to copy. The music may move on in the meantime.
+pub struct Wanted {
+    track: Track,
+    until: Instant,
+    /// The state of the clipboard that was looked at last.
+    seen: u32,
+    /// The name of a page that looked like another song. Copying it again settles it.
+    doubt: Option<String>,
 }
 
 impl App {
@@ -43,6 +59,7 @@ impl App {
         };
         self.clear_lyrics();
         self.lyrics.song = Some(track.id);
+        self.show_wanted("");
         self.state().set_lyrics_state(ui::LyricsState::Looking);
         let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
         let (folder, online) = (self.data.join("lyrics"), self.settings.find_lyrics);
@@ -119,6 +136,7 @@ impl App {
         ASKED.fetch_add(1, Ordering::Relaxed);
         let app = self.state();
         app.set_lyrics_shown(false);
+        app.set_lyrics_waiting(false);
         app.set_lyrics_editing(false);
         app.set_lyrics_state(ui::LyricsState::Empty);
         app.set_lyrics(ModelRc::default());
@@ -158,12 +176,79 @@ impl App {
         }
     }
 
-    pub(super) fn find_on_genius(&self) {
+    /// Opens the song on Genius, and keeps its lyrics as soon as the page is copied.
+    pub(super) fn find_on_genius(&mut self) {
         if let Some(track) = &self.current {
+            self.wanted_lyrics = Some(Wanted {
+                track: track.clone(),
+                until: Instant::now() + PATIENCE,
+                seen: window::clipboard_count(),
+                doubt: None,
+            });
             let artist = lead(track.artist.as_deref().unwrap_or_default());
             let words = format!("{artist} {}", track.title);
             let query: String = words.trim().bytes().map(escape).collect();
             window::open_page(&format!("https://genius.com/search?q={query}"));
+            self.show_wanted("");
+        }
+    }
+
+    pub(super) fn stop_waiting(&mut self) {
+        self.wanted_lyrics = None;
+        self.show_wanted("");
+    }
+
+    /// Shows whether the current song is waited for, and watches the clipboard only as long as
+    /// any is.
+    fn show_wanted(&self, problem: &str) {
+        let wanted = self.wanted_lyrics.as_ref().map(|wanted| wanted.track.id);
+        let app = self.state();
+        app.set_lyrics_waiting(wanted.is_some() && wanted == self.lyrics.song);
+        app.set_lyrics_problem(problem.into());
+        let timer = &self.copy_timer;
+        run_while(wanted.is_some(), timer, CHECK_COPY, App::check_copy);
+    }
+
+    fn check_copy(&mut self) {
+        let Some(wanted) = &mut self.wanted_lyrics else {
+            return;
+        };
+        if Instant::now() > wanted.until {
+            return self.stop_waiting();
+        }
+        let count = window::clipboard_count();
+        if count == wanted.seen {
+            return;
+        }
+        // Another program may be busy with it, then the next round looks again.
+        let Some(copied) = window::clipboard() else {
+            return;
+        };
+        wanted.seen = count;
+        let (words, page) = match genius::read(&copied) {
+            Found::Lyrics(words, page) => (words, page),
+            Found::NoLyrics => {
+                let problem = "There are no lyrics on that page. Open the song itself first.";
+                return self.show_wanted(problem);
+            }
+            Found::Other => return,
+        };
+        if let Some(page) = page.filter(|page| !genius::may_be(page, &wanted.track.title)) {
+            if wanted.doubt.as_ref() != Some(&page) {
+                let problem = format!("That page is for “{page}”. If it's right, copy it again.");
+                wanted.doubt = Some(page);
+                return self.show_wanted(&problem);
+            }
+        }
+        let track = wanted.track.clone();
+        self.stop_waiting();
+        match lyrics::keep(&self.data.join("lyrics"), &track, &words) {
+            Ok(()) if self.lyrics.song == Some(track.id) => {
+                self.close_lyrics_editor();
+                self.load_lyrics(false);
+            }
+            Ok(()) => self.toast(&format!("Kept the lyrics of {}", track.title)),
+            Err(error) => self.toast(&format!("Could not save the lyrics: {error:#}")),
         }
     }
 
@@ -189,6 +274,18 @@ impl App {
         // Not if the next song began while the user was still typing.
         let Some(track) = track.filter(|track| Some(track.id) == self.lyrics.song) else {
             return;
+        };
+        if matches!(&self.wanted_lyrics, Some(wanted) if wanted.track.id == track.id) {
+            self.stop_waiting();
+        }
+        // A whole page may have been pasted by hand.
+        let pasted = genius::read(&Copied {
+            text: text.into(),
+            address: None,
+        });
+        let text = match &pasted {
+            Found::Lyrics(words, Some(_)) => words,
+            _ => text,
         };
         match lyrics::keep(&self.data.join("lyrics"), &track, text) {
             Ok(()) => self.load_lyrics(false),

@@ -381,13 +381,28 @@ export component Lyrics inherits Rectangle {
         if root.state == LyricsState.plain: PlainLyrics { width: 100%; height: 100%; size: root.size; tint: root.tint; }
         if root.state == LyricsState.looking: Message { y: 0; width: 100%; height: root.steady; size: root.size * 0.8; title: "Looking for the words"; }
         if root.state == LyricsState.instrumental: Message { y: 0; width: 100%; height: root.steady; size: root.size; title: "Instrumental"; note: "Nothing to sing along to, just listen."; }
-        if root.state == LyricsState.none || root.state == LyricsState.unreachable: Message {
+        if App.lyrics-waiting && !root.has-words && root.state != LyricsState.looking: Message {
+            y: 0;
+            width: 100%;
+            height: root.steady;
+            size: root.size;
+            title: "Waiting for your copy";
+            note: App.lyrics-problem != "" ? App.lyrics-problem : "On the song's page, press Ctrl+A, then Ctrl+C. The lyrics appear here by themselves.";
+            Rectangle { height: 2px; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                PillButton { text: "Stop waiting"; icon: @image-url("icons/x.svg"); clicked => { App.stop-waiting(); } }
+                IconButton { filled: true; icon: @image-url("icons/external-link.svg"); icon-size: 16px; label: "Open Genius again"; clicked => { App.find-on-genius(); } }
+            }
+        }
+        if !App.lyrics-waiting && (root.state == LyricsState.none || root.state == LyricsState.unreachable): Message {
             y: 0;
             width: 100%;
             height: root.steady;
             size: root.size;
             title: root.state == LyricsState.none ? "No lyrics for this one" : "Couldn't look them up";
-            note: root.state == LyricsState.none ? "Copy them from Genius and paste them here. Rustify keeps them for next time." : "The lyrics library didn't answer. Are you online?";
+            note: root.state == LyricsState.none ? "Copy its Genius page and Rustify does the rest." : "The lyrics library didn't answer. Are you online?";
             Rectangle { height: 2px; }
             HorizontalLayout {
                 alignment: start;

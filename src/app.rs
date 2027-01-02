@@ -184,6 +184,8 @@ struct App {
     importer: Importer,
     stage: StageView,
     lyrics: LyricsView,
+    /// Waiting for the user to copy them.
+    wanted_lyrics: Option<lyrics::Wanted>,
 
     songs: Rc<SongModel>,
     queue: Rc<SongModel>,
@@ -211,6 +213,7 @@ struct App {
     slow_timer: Timer,
     save_timer: Timer,
     toast_timer: Timer,
+    copy_timer: Timer,
 }
 
 impl App {
@@ -274,8 +277,10 @@ impl App {
             slow_timer: Timer::default(),
             save_timer: Timer::default(),
             toast_timer: Timer::default(),
+            copy_timer: Timer::default(),
             stage: StageView::new(),
             lyrics: LyricsView::default(),
+            wanted_lyrics: None,
             importer: Importer::new(online.import_rows()),
             online,
             ui,
@@ -368,6 +373,7 @@ impl App {
                 app.show_search_hint();
             };
             on_download(row) => |app, row: i32| app.download_one(row as usize);
+            on_hear_online(row) => |app, row: i32| app.hear_online(row as usize);
             on_download_all() => |app| app.download_list();
             on_retry_result(row) => |app, row: i32| app.retry_result(row as usize);
             on_cancel_download(row) => |app, row: i32| app.cancel_download(row as usize);
@@ -388,6 +394,7 @@ impl App {
             on_toggle_fullscreen() => |app| app.toggle_fullscreen();
             on_seek_lyric(line) => |app, line: i32| app.seek_lyric(line as usize);
             on_find_on_genius() => |app| app.find_on_genius();
+            on_stop_waiting() => |app| app.stop_waiting();
             on_edit_lyrics() => |app| app.edit_lyrics();
             on_close_lyrics_editor() => |app| app.close_lyrics_editor();
             on_save_lyrics(text) => |app, text: slint::SharedString| app.save_lyrics(&text);

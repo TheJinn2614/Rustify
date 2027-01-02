@@ -190,6 +190,8 @@ export global App {
     callback search-online();
     callback close-online();
     callback download(row: int);
+    /// Opens a result in the browser.
+    callback hear-online(row: int);
     callback download-all();
     callback retry-result(row: int);
     callback play-song(track: int);
@@ -326,7 +328,12 @@ export global App {
     in-out property <string> lyrics-draft;
     in-out property <bool> find-lyrics: true;
     callback seek-lyric(line: int);
+    /// For the user to copy the page that find-on-genius opened.
+    in property <bool> lyrics-waiting;
+    /// What was wrong with the page they copied.
+    in property <string> lyrics-problem;
     callback find-on-genius();
+    callback stop-waiting();
     callback edit-lyrics();
     callback close-lyrics-editor();
     callback save-lyrics(text: string);

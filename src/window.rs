@@ -6,12 +6,17 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWINDOWATTRIBUTE,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    OpenClipboard, RegisterClipboardFormatW,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
@@ -24,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_APP, WM_CLOSE, WM_ENDSESSION, WNDCLASSW, WS_OVERLAPPED,
 };
 
+use crate::genius::Copied;
 use crate::theme::Rgb;
 
 /// How Windows tells the app apart. The Start menu shortcut carries the same one.
@@ -183,6 +189,56 @@ pub fn open_page(address: &str) {
         let address = HSTRING::from(address);
         unsafe { ShellExecuteW(None, w!("open"), &address, None, None, SW_SHOWNORMAL) };
     }
+}
+
+/// Changes whenever something is copied, without looking at what it is.
+pub fn clipboard_count() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// The text in the clipboard. None if another program is using it right now, and empty if there
+/// is no text or its owner, such as a password manager, doesn't want it to be read.
+pub fn clipboard() -> Option<Copied> {
+    /// CF_UNICODETEXT, a number that can't change.
+    const TEXT: u32 = 13;
+    unsafe {
+        let secret = w!("ExcludeClipboardContentFromMonitorProcessing");
+        let secret = RegisterClipboardFormatW(secret);
+        let html = RegisterClipboardFormatW(w!("HTML Format"));
+        OpenClipboard(None).ok()?;
+        let mut copied = Copied::default();
+        if IsClipboardFormatAvailable(secret).is_err() {
+            let text = clipboard_bytes(TEXT).unwrap_or_default();
+            let text = text
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]));
+            let text: Vec<u16> = text.take_while(|&unit| unit != 0).collect();
+            copied.text = String::from_utf16_lossy(&text);
+            // Browsers put the address into a few lines before the page itself.
+            let html = clipboard_bytes(html).unwrap_or_default();
+            let head = String::from_utf8_lossy(&html[..html.len().min(4096)]).into_owned();
+            let mut lines = head.lines();
+            let address = lines.find_map(|line| line.strip_prefix("SourceURL:"));
+            copied.address = address.map(|address| address.trim().into());
+        }
+        let _ = CloseClipboard();
+        Some(copied)
+    }
+}
+
+/// The clipboard has to be open.
+unsafe fn clipboard_bytes(format: u32) -> Option<Vec<u8>> {
+    /// No page of lyrics comes near this.
+    const LIMIT: usize = 8 << 20;
+    let memory = HGLOBAL(GetClipboardData(format).ok()?.0);
+    let start = GlobalLock(memory) as *const u8;
+    if start.is_null() {
+        return None;
+    }
+    let size = GlobalSize(memory);
+    let bytes = (size <= LIMIT).then(|| std::slice::from_raw_parts(start, size).to_vec());
+    let _ = GlobalUnlock(memory);
+    bytes
 }
 
 pub fn show_error(message: &str) {

@@ -68,8 +68,9 @@ when the mouse rests. A setting keeps the background still.
 
 Lyrics come from the song's file or an `.lrc` file next to it, and otherwise from
 [LRCLIB](https://lrclib.net), a free library. They are only shown if they surely belong to the song. Click
-a line to jump to it, or scroll to read ahead. If there are none, *Find on Genius* opens the song there, and
-*Paste lyrics* keeps what you copied. Pasted lyrics don't scroll with the song.
+a line to jump to it, or scroll to read ahead. If there are none, *Find on Genius* opens the song in your
+browser. Copy the whole page there (`Ctrl+A`, `Ctrl+C`) and Rustify picks out the lyrics and keeps them. These
+don't scroll with the song. The clipboard is only looked at after you press that button, for five minutes at most.
 
 ### Playlists
 
@@ -131,7 +132,7 @@ cargo run --release --bin rustify-cli -- play daft punk
 | `src/player.rs`, `src/decoder.rs`, `src/output.rs` | Playback |
 | `src/scanner.rs`, `src/db.rs` | Library |
 | `src/covers.rs`, `src/online.rs` | Covers, from the files or from the internet |
-| `src/lyrics.rs` | Lyrics |
+| `src/lyrics.rs`, `src/genius.rs` | Lyrics, and finding them on a copied Genius page |
 | `src/stage.rs`, `src/backdrop.rs` | The cover screen's pictures and the blurred background |
 | `src/ytdlp.rs`, `src/download.rs`, `src/remux.rs` | Online search and downloads |
 | `src/tools.rs` | Fetches yt-dlp and Deno |

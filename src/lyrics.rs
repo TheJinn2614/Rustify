@@ -17,7 +17,7 @@ const MISS_LASTS: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const BREAK: u32 = 6000;
 /// Timed words only fit a recording of the same length.
 const SAME_LENGTH: f64 = 2.5;
-const INSTRUMENTAL: &str = "[instrumental]";
+pub const INSTRUMENTAL: &str = "[instrumental]";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {

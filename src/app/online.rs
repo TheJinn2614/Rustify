@@ -14,7 +14,7 @@ use slint::{Image, Model, ModelNotify, ModelTracker, Rgb8Pixel, SharedPixelBuffe
 use super::{seed, send_to_app, ui, App};
 use crate::download::{self, Downloads, Job, Step};
 use crate::ytdlp::{self, Hit, Query, Site};
-use crate::{clock, covers, online, tools, volume};
+use crate::{clock, covers, online, tools, volume, window};
 
 /// Small pictures held in RAM, about 20 KB each.
 const KEEP_PICTURES: usize = 250;
@@ -519,6 +519,13 @@ impl App {
         }
         let rows = self.online.hits.iter().map(|hit| self.row_of(hit));
         self.online.results.set(rows.collect());
+    }
+
+    /// Opens a result in the browser, to hear whether it is the right one.
+    pub(super) fn hear_online(&self, row: usize) {
+        if let Some(link) = self.online.hits.get(row).and_then(Hit::link) {
+            window::open_page(link);
+        }
     }
 
     // ---- Downloading ----

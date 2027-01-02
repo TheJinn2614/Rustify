@@ -33,7 +33,7 @@ component MixedResults inherits ScrollView {
         if root.mine > 0: Rectangle { height: 14px; }
         Heading { text: App.online-title; }
         for song in App.online-songs: VerticalLayout {
-            if song.row >= 0: OnlineRow { song: song; }
+            if song.row >= 0: OnlineRow { song: song; web: true; }
         }
         if App.online-note != "": Label { height: 34px; text: App.online-note; color: Theme.muted; }
         Rectangle { height: 110px; }
@@ -89,7 +89,7 @@ export component SearchPage inherits VerticalLayout {
             height: 100%;
             for song in App.online-songs: Rectangle {
                 height: song.row < 0 ? 120px : 58px;
-                if song.row >= 0: OnlineRow { width: parent.width; song: song; }
+                if song.row >= 0: OnlineRow { width: parent.width; song: song; web: true; }
             }
         }
     }
