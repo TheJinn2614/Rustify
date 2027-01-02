@@ -5,8 +5,7 @@ drives, in one small process.
 
 ![Lyrics lighting up word by word next to the cover](assets/lyrics.jpg)
 
-> **Work in progress.** Everything below works, but it is new, so expect bugs and changes. An
-> equalizer and crossfade are planned.
+> **Work in progress.** Everything below works, but it is new, so expect bugs and changes.
 
 ## RAM use
 
@@ -24,10 +23,12 @@ back to Windows, and takes it again when you open it.
 - Search and sorting in every list
 - A full-window cover screen that moves with the music
 - Lyrics that follow the song, looked up for you
-- Eleven themes, with sliders for blur, transparency and colour, and Spicetify colour schemes can be imported
+- Twelve themes, one of them clear glass in the colours of whatever is playing, with sliders for blur, transparency and colour, and Spicetify colour schemes can be imported
+- Even volume, crossfade, a ten-band equalizer and a sleep timer
 - Missing covers looked up online
 - Search and downloads from SoundCloud and YouTube
 - Playlist import from Spotify
+- Your song on your Discord profile, if you want
 - Media keys that work from anywhere
 
 ## Install
@@ -72,6 +73,21 @@ a line to jump to it, or scroll to read ahead. If there are none, *Find on Geniu
 browser. Copy the whole page there (`Ctrl+A`, `Ctrl+C`) and Rustify picks out the lyrics and keeps them. These
 don't scroll with the song. The clipboard is only looked at after you press that button, for five minutes at most.
 
+### Sound
+
+<img src="assets/sound.jpg" width="320" alt="The equalizer, crossfade and even volume">
+
+The button next to the volume opens all of this.
+
+- **Equalizer:** drag the points, or pick a preset and save your own. Boosting a band turns everything down just
+  enough not to distort. A playlist, album or artist can have a sound of its own while it plays.
+- **Crossfade:** up to 12 seconds. It skips the silence some songs end with, and leaves albums alone that play in
+  order.
+- **Even volume:** every song is measured once in the background and then played equally loud. It only turns
+  songs up or down as a whole and never so far that they distort, so a few quiet ones with loud peaks stay a
+  little quieter. Your files aren't changed.
+- **Sleep timer:** fades the music out after a while, or stops at the end of the song.
+
 ### Playlists
 
 Drag songs to reorder them, several at once if you select them first. This works while the playlist is in its
@@ -104,6 +120,8 @@ makes one to start from, and edits to the active theme show up as soon as the fi
 - Drives are recognised by their serial number, so a changed drive letter doesn't matter.
 - Songs on an unplugged drive stay in the library. Songs whose file was deleted come back if it does.
 - The current and next song are held in RAM, still compressed, so a sleeping drive causes no gaps.
+- Discord is off until you turn it on in the settings. Rustify then tells the Discord app on your PC what is
+  playing, and looks for the song's cover online so Discord can show it.
 - Besides what you ask for, it goes online to look up covers and lyrics, and to see if there is a newer version.
   Each can be turned off in the settings. It also keeps yt-dlp up to date.
 - Settings, themes, covers, lyrics and the library live in `%LOCALAPPDATA%\Rustify`.
@@ -130,6 +148,8 @@ cargo run --release --bin rustify-cli -- play daft punk
 | `ui/` | The interface, in Slint |
 | `src/app.rs`, `src/app/` | Connects the interface to everything else |
 | `src/player.rs`, `src/decoder.rs`, `src/output.rs` | Playback |
+| `src/deck.rs`, `src/loudness.rs`, `src/equalizer.rs`, `src/resample.rs` | Crossfade, even volume and the equalizer |
+| `src/discord.rs` | The song on Discord |
 | `src/scanner.rs`, `src/db.rs` | Library |
 | `src/covers.rs`, `src/online.rs` | Covers, from the files or from the internet |
 | `src/lyrics.rs`, `src/genius.rs` | Lyrics, and finding them on a copied Genius page |

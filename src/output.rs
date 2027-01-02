@@ -9,6 +9,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::equalizer::{Filters, Tone};
+
 /// Audio decoded ahead of the speakers.
 const BUFFER_SECONDS: usize = 1;
 
@@ -74,6 +76,7 @@ impl Output {
         rate: u32,
         volume: f32,
         tap: Arc<Tap>,
+        tone: Arc<Tone>,
         on_lost: impl Fn() + Send + 'static,
     ) -> Result<Self> {
         let device = cpal::default_host()
@@ -95,6 +98,8 @@ impl Output {
             samples: consumer,
             shared: shared.clone(),
             tap,
+            tone,
+            filters: Filters::new(rate),
             gain: 0.0,
             step: 1.0 / (rate as f32 * FADE_SECONDS),
         };
@@ -179,6 +184,8 @@ struct Renderer {
     samples: Consumer<f32>,
     shared: Arc<Shared>,
     tap: Arc<Tap>,
+    tone: Arc<Tone>,
+    filters: Filters,
     gain: f32,
     step: f32,
 }
@@ -202,10 +209,9 @@ impl Renderer {
                 frame.fill(0.0);
                 continue;
             }
-            let (left, right) = (
-                self.samples.pop().unwrap_or(0.0),
-                self.samples.pop().unwrap_or(0.0),
-            );
+            let next = [(); 2].map(|()| self.samples.pop().unwrap_or(0.0));
+            // Here rather than earlier, so moving a slider is heard at once.
+            let [left, right] = self.filters.run(&self.tone, next);
             // Taken before the volume, so quiet listening still looks lively.
             self.tap.push((left + right) / 2.0);
             frame[0] = left * self.gain;
@@ -221,6 +227,7 @@ impl Renderer {
                 consumed += rest as u64 / 2;
             }
             self.gain = 0.0;
+            self.filters.reset();
         }
         self.shared.consumed.fetch_add(consumed, Ordering::Release);
         if flushing {
@@ -245,6 +252,8 @@ mod tests {
             samples,
             shared,
             tap: Arc::default(),
+            tone: Arc::default(),
+            filters: Filters::new(8000),
             gain: 0.0,
             step,
         };

@@ -261,10 +261,11 @@ fn fetch(
     }
     let album = known.map_or(hit.album.as_deref(), |known| known.album.as_deref());
     let official = known.and_then(|known| known.cover.as_deref());
-    let cover = official.or(hit.picture()).and_then(|url| {
+    let found = official.or(hit.picture()).and_then(|url| {
         let picture = online::Client::default().download(url).ok()?;
-        covers::for_song(picture)
+        Some((url, covers::for_song(picture)?))
     });
+    let (address, cover) = found.unzip();
     // A song without tags is still better than none.
     let _ = write_tags(&file, &title, &artist, album, cover);
     ensure!(!stop.load(Ordering::Relaxed), "stopped");
@@ -272,6 +273,9 @@ fn fetch(
     let saved = put_away(&file, &music, &format!("{artist} - {title}"))?;
     let track = scanner::add_file(&mut library, &saved)?;
     library.remember_download(&job.source, track)?;
+    if let Some(address) = address {
+        library.save_cover_link(track, address)?;
+    }
     if let Some((playlist, position)) = job.playlist {
         library.place_in_playlist(playlist, track, position)?;
     }

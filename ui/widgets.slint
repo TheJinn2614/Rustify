@@ -118,6 +118,31 @@ export component PillButton inherits Rectangle {
     }
 }
 
+/// A small button to pick one of several things.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 28px;
+    /// Space on either side of the text.
+    in property <length> margin: 12px;
+    /// More space after it, for something that goes there.
+    in property <length> tail;
+    width: label.preferred-width + 2 * root.margin + root.tail;
+    border-radius: 14px;
+    background: root.selected ? Theme.text.with-alpha(0.92) : touch.has-hover ? Theme.fill-hover : Theme.fill;
+    animate background { duration: Theme.quick; }
+    label := Label {
+        x: root.margin;
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        overflow: clip;
+        color: root.selected ? Theme.base : Theme.text;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 /// A draggable bar from 0 to 1.
 export component Bar inherits Rectangle {
     in property <float> value;
@@ -213,6 +238,28 @@ export component Switch inherits Rectangle {
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.toggled(); }
+    }
+}
+
+export component SwitchRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> note;
+    in-out property <bool> checked;
+    callback changed-by-user();
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        Label { text: root.title; font-weight: 500; }
+        if root.note != "": Label { text: root.note; color: Theme.muted; font-size: 12px; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Switch {
+            label: root.title;
+            checked: root.checked;
+            toggled => { root.checked = !root.checked; root.changed-by-user(); }
+        }
     }
 }
 

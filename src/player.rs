@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use symphonia::core::io::MediaSource;
 
 use crate::db::Track;
-use crate::decoder::Decoder;
+use crate::deck::{self, Blend, Deck};
+use crate::equalizer::Tone;
+use crate::loudness::{self, Level, Levels};
 use crate::output::{Output, Tap};
 use crate::queue::Queue;
 use crate::volume;
@@ -27,6 +29,9 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// Pressing previous later than this into a track restarts it.
 const RESTART_AFTER: Duration = Duration::from_secs(3);
+
+/// A blend shorter than this would only sound like a cut.
+const SHORTEST_BLEND: Duration = Duration::from_millis(250);
 
 const DEVICE_RETRY: Duration = Duration::from_secs(1);
 
@@ -67,6 +72,22 @@ pub enum Command {
     SetVolume(u8),
     ToggleShuffle,
     SetRepeat(Repeat),
+    SetMix(Mix),
+    /// Turns everything down on top of the volume, from 1 to 0. For falling asleep.
+    SetFade(f32),
+    /// Stops at the end of the current track.
+    StopAfter(bool),
+}
+
+/// How tracks are put together.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mix {
+    /// How long one track fades into the next.
+    pub crossfade: Duration,
+    /// Leaves an album that plays in its own order alone, as its tracks may belong together.
+    pub keep_albums: bool,
+    /// How loud every track should be, in LUFS. None plays them as they are.
+    pub loudness: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -116,11 +137,17 @@ pub struct Player {
     events: Sender<Event>,
     status: Arc<Mutex<Status>>,
     tap: Arc<Tap>,
+    tone: Arc<Tone>,
 }
 
 impl Player {
     /// `on_change` runs on the engine's thread whenever anything but the position changed.
-    pub fn new(volume: u8, on_change: impl Fn() + Send + 'static) -> Self {
+    pub fn new(
+        volume: u8,
+        mix: Mix,
+        levels: Arc<Levels>,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Self {
         let status = Arc::new(Mutex::new(Status {
             state: State::Idle,
             tracks: Arc::default(),
@@ -134,6 +161,7 @@ impl Player {
             messages: Vec::new(),
         }));
         let tap = Arc::<Tap>::default();
+        let tone = Arc::<Tone>::default();
         let (events, inbox) = channel();
         let mut engine = Engine {
             tracks: Arc::default(),
@@ -143,10 +171,14 @@ impl Player {
             status: status.clone(),
             on_change: Box::new(on_change),
             tap: tap.clone(),
+            tone: tone.clone(),
+            levels,
+            mix,
             output: None,
             output_id: 0,
             retry_output_at: None,
             deck: None,
+            blend: None,
             waiting: None,
             ready: None,
             loading: None,
@@ -159,12 +191,15 @@ impl Player {
             finished: true,
             jumped: false,
             volume,
+            fade: 1.0,
+            stop_after: false,
         };
         std::thread::spawn(move || engine.run(inbox));
         Self {
             events,
             status,
             tap,
+            tone,
         }
     }
 
@@ -176,6 +211,11 @@ impl Player {
     /// What is coming out of the speakers right now.
     pub fn tap(&self) -> &Tap {
         &self.tap
+    }
+
+    /// The equalizer. Takes effect at once.
+    pub fn tone(&self) -> &Tone {
+        &self.tone
     }
 
     pub fn send(&self, command: Command) {
@@ -211,17 +251,6 @@ enum LoadError {
     Failed(String),
 }
 
-/// The track being decoded. The speakers run up to a second behind it.
-struct Deck {
-    track: usize,
-    decoder: Decoder,
-    /// Decoded samples, from `sent` on not yet handed to the output.
-    block: Vec<f32>,
-    sent: usize,
-    /// Position the next block starts at, set until it has been marked on the output.
-    unmarked: Option<Duration>,
-}
-
 /// From this output frame on, `track` is heard, starting at `position`.
 struct Mark {
     frame: u64,
@@ -237,12 +266,17 @@ struct Engine {
     status: Arc<Mutex<Status>>,
     on_change: Box<dyn Fn() + Send>,
     tap: Arc<Tap>,
+    tone: Arc<Tone>,
+    levels: Arc<Levels>,
+    mix: Mix,
 
     output: Option<Output>,
     output_id: u64,
     retry_output_at: Option<Instant>,
 
     deck: Option<Deck>,
+    /// The track after the deck's, while it fades in.
+    blend: Option<Blend>,
     /// The track to play as soon as its file is loaded, and where to start.
     waiting: Option<(usize, Duration)>,
     ready: Option<(usize, Box<dyn MediaSource>)>,
@@ -261,6 +295,8 @@ struct Engine {
     /// The position changed by other means than playing.
     jumped: bool,
     volume: u8,
+    fade: f32,
+    stop_after: bool,
 }
 
 impl Engine {
@@ -306,13 +342,38 @@ impl Engine {
             }
             Command::SetVolume(volume) => {
                 self.volume = volume.min(100);
-                if let Some(output) = &self.output {
-                    output.set_volume(gain(self.volume));
+                self.set_gain();
+                return;
+            }
+            Command::SetFade(fade) => {
+                self.fade = fade.clamp(0.0, 1.0);
+                self.set_gain();
+                return;
+            }
+            Command::SetMix(mix) => {
+                self.mix = mix;
+                let gains = [self.deck.as_ref(), self.blend.as_ref().map(|b| &b.next)];
+                let gains = gains.map(|deck| Some(self.level_of(deck?.track).1));
+                if let (Some(deck), Some(gain)) = (&mut self.deck, gains[0]) {
+                    deck.set_gain(gain);
+                }
+                if let (Some(blend), Some(gain)) = (&mut self.blend, gains[1]) {
+                    blend.next.set_gain(gain);
                 }
                 return;
             }
             Command::SetRepeat(repeat) => {
                 self.repeat = repeat;
+                if repeat == Repeat::One {
+                    self.drop_blend();
+                }
+                return;
+            }
+            Command::StopAfter(stop) => {
+                self.stop_after = stop;
+                if stop {
+                    self.drop_blend();
+                }
                 return;
             }
             // Everything else needs a queue.
@@ -322,7 +383,12 @@ impl Engine {
 
         let (track, position) = self.heard();
         match command {
-            Command::Play { .. } | Command::SetVolume(_) | Command::SetRepeat(_) => {}
+            Command::Play { .. }
+            | Command::SetVolume(_)
+            | Command::SetFade(_)
+            | Command::SetMix(_)
+            | Command::SetRepeat(_)
+            | Command::StopAfter(_) => {}
             Command::Enqueue { tracks, next } => {
                 self.queue.set_current(track);
                 let list = Arc::make_mut(&mut self.tracks);
@@ -336,7 +402,7 @@ impl Engine {
                 } else {
                     (first..list.len()).for_each(|t| self.queue.insert_queued(t));
                 }
-                if self.deck.as_ref().is_some_and(|deck| deck.track != track) {
+                if self.latest().is_some_and(|latest| latest != track) {
                     self.go_to(track, position);
                 }
             }
@@ -428,7 +494,7 @@ impl Engine {
                 self.queue.set_current(track);
                 self.queue.set_shuffled(!self.queue.is_shuffled());
                 // The next track may already be decoding, but it is no longer next.
-                if self.deck.as_ref().is_none_or(|deck| deck.track != track) {
+                if self.latest() != Some(track) {
                     self.go_to(track, position);
                 }
             }
@@ -443,6 +509,7 @@ impl Engine {
         self.queue = Queue::new(self.tracks.len(), start, shuffled);
         // Indexes now mean different tracks, so nothing loaded can be reused.
         self.deck = None;
+        self.blend = None;
         self.ready = None;
         self.loading = None;
         self.failed_preload = None;
@@ -479,10 +546,39 @@ impl Engine {
 
     /// The next track may already be decoding. If it's no longer next, this drops it.
     fn requeued(&mut self, track: usize, position: Duration) {
-        let moved_on = self.deck.as_ref().is_none_or(|deck| deck.track != track);
-        if moved_on && !self.finished {
+        if self.latest() != Some(track) && !self.finished {
             self.go_to(track, position);
         }
+    }
+
+    /// The furthest track that is being decoded.
+    fn latest(&self) -> Option<usize> {
+        let blended = self.blend.as_ref().map(|blend| blend.next.track);
+        blended.or_else(|| self.deck.as_ref().map(|deck| deck.track))
+    }
+
+    /// Goes back to just the current track if the next one is already fading in under it.
+    fn drop_blend(&mut self) {
+        let (track, position) = self.heard();
+        if self.blend.is_some() && self.latest() != Some(track) {
+            self.go_to(track, position);
+        }
+    }
+
+    fn set_gain(&self) {
+        if let Some(output) = &self.output {
+            output.set_volume(gain(self.volume) * self.fade);
+        }
+    }
+
+    /// How loud a track is, and what to multiply it with.
+    fn level_of(&self, track: usize) -> (Option<Level>, f32) {
+        let level = self.levels.get(&self.tracks[track]);
+        let gain = level.zip(self.mix.loudness);
+        (
+            level,
+            gain.map_or(1.0, |(level, target)| level.gain(target)),
+        )
     }
 
     /// Drops what is queued and plays `track` from `position`.
@@ -497,11 +593,11 @@ impl Engine {
         self.finished = false;
         self.waiting = None;
 
+        if let Some(blend) = self.blend.take().filter(|b| b.next.track == track) {
+            self.deck = Some(blend.next);
+        }
         if let Some(deck) = self.deck.as_mut().filter(|deck| deck.track == track) {
-            deck.block.clear();
-            deck.sent = 0;
-            deck.unmarked = Some(position);
-            if deck.decoder.seek(position).is_ok() {
+            if deck.seek(position).is_ok() {
                 return;
             }
         }
@@ -515,6 +611,7 @@ impl Engine {
             self.output = None;
         }
         self.deck = None;
+        self.blend = None;
         self.waiting = None;
         self.finished = true;
     }
@@ -546,13 +643,23 @@ impl Engine {
                 }
             }
 
-            deck.sent = 0;
-            match deck.decoder.read(&mut deck.block) {
+            if self.blend.is_some() || self.start_blend() {
+                self.mix_block();
+                continue;
+            }
+            let Some(deck) = &mut self.deck else {
+                return;
+            };
+            match deck.fill() {
                 Ok(true) => self.failures = 0,
                 Ok(false) => {
-                    if self.repeat == Repeat::One && deck.decoder.seek(Duration::ZERO).is_ok() {
-                        deck.block.clear();
-                        deck.unmarked = Some(Duration::ZERO);
+                    if self.stop_after {
+                        self.stop_after = false;
+                        self.deck = None;
+                        self.finished = true;
+                        return;
+                    }
+                    if self.repeat == Repeat::One && deck.seek(Duration::ZERO).is_ok() {
                         continue;
                     }
                     self.deck = None;
@@ -567,6 +674,86 @@ impl Engine {
         }
     }
 
+    /// Lets the next track in once the current one is close enough to its end.
+    fn start_blend(&mut self) -> bool {
+        if self.mix.crossfade.is_zero() || self.repeat == Repeat::One || self.stop_after {
+            return false;
+        }
+        let (Some(deck), Some(next)) = (&self.deck, self.following()) else {
+            return false;
+        };
+        let length = |track: usize| {
+            let ms = self.tracks[track].duration_ms.unwrap_or(0);
+            Duration::from_millis(ms.max(0) as u64)
+        };
+        let end = deck.end().unwrap_or_else(|| length(deck.track));
+        // Short tracks keep most of themselves.
+        let longest = end.min(length(next)) / 3;
+        let blend = self.mix.crossfade.min(longest);
+        let left = end.saturating_sub(deck.head()).min(blend);
+        let due = deck.head() + blend >= end && left >= SHORTEST_BLEND;
+        if !due || next == deck.track || (self.mix.keep_albums && self.belong(deck.track, next)) {
+            return false;
+        }
+        // Without its file the current track just goes on until that is there.
+        let Some((_, source)) = self.ready.take_if(|(ready, _)| *ready == next) else {
+            return false;
+        };
+        let (level, gain) = self.level_of(next);
+        let start = deck::way_in(level);
+        match Deck::open(next, source, start, Some(deck.rate()), level, gain) {
+            Ok(opened) => {
+                self.blend = Some(Blend::new(deck, opened, left));
+                self.queue.set_current(next);
+                true
+            }
+            Err(_) => {
+                // Said once it is really its turn.
+                self.failed_preload = Some(next);
+                false
+            }
+        }
+    }
+
+    /// Whether two tracks are neighbours on an album that plays in order.
+    fn belong(&self, track: usize, next: usize) -> bool {
+        let album = |track: usize| self.tracks[track].album.as_deref().unwrap_or_default();
+        !self.queue.is_shuffled()
+            && next == track + 1
+            && !self.queue.is_queued_by_hand(next)
+            && !album(track).is_empty()
+            && album(track) == album(next)
+    }
+
+    fn mix_block(&mut self) {
+        let (Some(deck), Some(blend), Some(output)) =
+            (&mut self.deck, &mut self.blend, &self.output)
+        else {
+            return;
+        };
+        let mixed = blend.mix(deck);
+        if let Some((frame, position)) = mixed.turn {
+            if let Some(position) = deck.unmarked.take() {
+                self.marks.push_back(Mark {
+                    frame: output.written(),
+                    track: deck.track,
+                    position,
+                });
+            }
+            self.marks.push_back(Mark {
+                frame: output.written() + frame as u64,
+                track: blend.next.track,
+                position,
+            });
+        }
+        if mixed.done {
+            let blend = self.blend.take();
+            let deck = self.deck.take();
+            self.deck = blend.zip(deck).map(|(blend, deck)| blend.finish(deck));
+            self.failures = 0;
+        }
+    }
+
     /// Opens the waiting track if its file has arrived.
     fn start_deck(&mut self) -> bool {
         let Some((track, position)) = self.waiting else {
@@ -577,21 +764,10 @@ impl Engine {
             return false;
         };
         self.waiting = None;
-        let opened = Decoder::open(source).and_then(|mut decoder| {
-            if !position.is_zero() {
-                decoder.seek(position)?;
-            }
-            Ok(decoder)
-        });
-        match opened {
-            Ok(decoder) => {
-                self.deck = Some(Deck {
-                    track,
-                    decoder,
-                    block: Vec::new(),
-                    sent: 0,
-                    unmarked: Some(position),
-                });
+        let (level, gain) = self.level_of(track);
+        match Deck::open(track, source, position, None, level, gain) {
+            Ok(deck) => {
+                self.deck = Some(deck);
                 true
             }
             Err(error) => {
@@ -603,7 +779,7 @@ impl Engine {
 
     /// Makes sure the output is open at the deck's sample rate.
     fn prepare_output(&mut self) -> bool {
-        let Some(rate) = self.deck.as_ref().map(|deck| deck.decoder.rate()) else {
+        let Some(rate) = self.deck.as_ref().map(|deck| deck.rate()) else {
             return false;
         };
         if let Some(output) = &self.output {
@@ -627,7 +803,9 @@ impl Engine {
         let on_lost = move || {
             let _ = events.send(Event::OutputLost(id));
         };
-        match Output::open(rate, gain(self.volume), self.tap.clone(), on_lost) {
+        let volume = gain(self.volume) * self.fade;
+        let (tap, tone) = (self.tap.clone(), self.tone.clone());
+        match Output::open(rate, volume, tap, tone, on_lost) {
             Ok(output) => {
                 self.output = Some(output);
                 self.retry_output_at = None;
@@ -683,9 +861,27 @@ impl Engine {
         self.loading = Some(track);
         let (file, events) = (self.tracks[track].clone(), self.events.clone());
         let generation = self.generation;
+        let levels = self.levels.clone();
+        // One that has to play right now gets a quick guess, others are measured properly.
+        let even = self.mix.loudness.is_some();
+        let urgent = self.waiting.is_some_and(|(waiting, _)| waiting == track);
         std::thread::spawn(move || {
             let result = read_track(&file);
+            let copy = result.as_ref().ok().and_then(Loaded::copy);
+            let unknown = even && !levels.is_settled(&file) && levels.get(&file).is_none();
+            let copy = copy.filter(|_| unknown);
+            if let Some(copy) = copy.clone().filter(|_| urgent) {
+                if let Ok(level) = loudness::glance(Box::new(copy), file.duration_ms) {
+                    levels.guess(&file, level);
+                }
+            }
+            let result = result.map(Loaded::source);
             let _ = events.send(Event::Loaded(generation, track, result));
+            if let Some(copy) = copy.filter(|_| !urgent) {
+                if let Ok(Some(level)) = loudness::measure(Box::new(copy), || true) {
+                    levels.guess(&file, level);
+                }
+            }
         });
     }
 
@@ -808,7 +1004,41 @@ fn gain(volume: u8) -> f32 {
     (volume as f32 / 100.0).powi(3)
 }
 
-fn read_track(track: &Track) -> Result<Box<dyn MediaSource>, LoadError> {
+/// A track's file, as it is held while it waits and plays.
+enum Loaded {
+    InRam(Held),
+    OnDisk(File),
+}
+
+type Held = Cursor<Bytes>;
+
+/// Shared, so a track can be measured without holding it twice.
+#[derive(Clone)]
+struct Bytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Loaded {
+    fn copy(&self) -> Option<Held> {
+        match self {
+            Self::InRam(held) => Some(held.clone()),
+            Self::OnDisk(_) => None,
+        }
+    }
+
+    fn source(self) -> Box<dyn MediaSource> {
+        match self {
+            Self::InRam(held) => Box::new(held),
+            Self::OnDisk(file) => Box::new(file),
+        }
+    }
+}
+
+fn read_track(track: &Track) -> Result<Loaded, LoadError> {
     let mount = volume::online()
         .remove(&track.volume)
         .ok_or(LoadError::DriveOffline)?;
@@ -822,11 +1052,12 @@ fn read_track(track: &Track) -> Result<Box<dyn MediaSource>, LoadError> {
     })
 }
 
-fn read_file(path: &Path) -> std::io::Result<Box<dyn MediaSource>> {
+fn read_file(path: &Path) -> std::io::Result<Loaded> {
     let file = File::open(path)?;
     if file.metadata()?.len() > MAX_IN_RAM {
-        return Ok(Box::new(file));
+        return Ok(Loaded::OnDisk(file));
     }
     drop(file);
-    Ok(Box::new(Cursor::new(std::fs::read(path)?)))
+    let bytes = Bytes(Arc::new(std::fs::read(path)?));
+    Ok(Loaded::InRam(Cursor::new(bytes)))
 }

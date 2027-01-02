@@ -319,6 +319,28 @@ pub fn search(query: &str) -> Result<Vec<Hit>> {
     Ok(hits)
 }
 
+/// The picture of one upload, given as its source, such as "SoundCloud:123".
+pub fn picture_of(source: &str) -> Result<Option<String>> {
+    let link = match source.split_once(':') {
+        Some(("SoundCloud", id)) => format!("https://api.soundcloud.com/tracks/{id}"),
+        Some(("YouTube", id)) => {
+            return Ok(Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")))
+        }
+        _ => return Ok(None),
+    };
+    let mut command = Command::new(tools::ytdlp().context("yt-dlp is not installed")?);
+    command
+        .args(["--ignore-config", "--no-warnings", "--no-playlist"])
+        .args(["--ignore-no-formats-error", "--dump-json", "--"])
+        .arg(link);
+    let mut picture = None;
+    run(command, &AtomicBool::new(false), |line| {
+        let hit = serde_json::from_str::<Hit>(line).ok();
+        picture = hit.and_then(|hit| hit.picture().map(Into::into));
+    })?;
+    Ok(picture)
+}
+
 /// Searches both sites, handing over results as they come.
 pub fn search_each(query: &str, stop: &AtomicBool, each: impl FnMut(Hit)) -> Result<()> {
     find(&tools::get_ytdlp()?, query, (12, 10), stop, each)

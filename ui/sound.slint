@@ -1,0 +1,278 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { App, Loudness, EqPreset } from "state.slint";
+import { Glass, Label, Icon, IconButton, Bar, Switch, SwitchRow, Chip } from "widgets.slint";
+
+/// The curve, with a point on it for every band that can be dragged up and down.
+component EqualizerGraph inherits Rectangle {
+    /// Decibels from the middle to the top edge.
+    private property <float> reach: 13.8;
+    private property <length> foot: 22px;
+    private property <length> field: self.height - self.foot;
+    private property <length> step: self.width * 0.1;
+    private property <float> strength: App.equalizer ? 1 : 0.4;
+    animate strength { duration: Theme.quick; }
+
+    height: 152px;
+
+    Rectangle {
+        y: 0;
+        height: root.field;
+        border-radius: Theme.small-radius;
+        background: Theme.fill;
+        border-width: 1px;
+        border-color: Theme.edge;
+        clip: true;
+
+        for level in [-6, 0, 6]: Rectangle {
+            y: root.field * (0.5 - level / root.reach / 2);
+            height: 1px;
+            background: Theme.text.with-alpha(level == 0 ? 0.16 : 0.07);
+        }
+        for place in App.eq-places: Rectangle {
+            x: root.width * place;
+            width: 1px;
+            background: Theme.text.with-alpha(0.05);
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 100;
+            fit: fill;
+            opacity: root.strength;
+            commands: App.eq-curve + "L 1000 100 L 0 100 Z";
+            fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.5) 0%, Theme.accent.with-alpha(0.02) 100%);
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 100;
+            fit: fill;
+            opacity: root.strength;
+            commands: App.eq-curve;
+            stroke: Theme.accent;
+            stroke-width: 2.5px;
+        }
+    }
+
+    for decibels[band] in App.eq-points: point := Rectangle {
+        private property <length> spot: root.field * (0.5 - decibels / root.reach / 2);
+        private property <bool> lit: touch.has-hover || touch.pressed;
+        x: root.width * App.eq-places[band] - self.width / 2;
+        y: 0;
+        width: root.step;
+        accessible-role: slider;
+        accessible-label: names[band] + " Hz";
+        accessible-value: decibels;
+        accessible-value-minimum: -12;
+        accessible-value-maximum: 12;
+        accessible-value-step: 1;
+        accessible-action-increment => { App.move-band(band, decibels + 1); }
+        accessible-action-decrement => { App.move-band(band, decibels - 1); }
+        private property <[string]> names: ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"];
+
+        Rectangle {
+            y: point.spot - self.height / 2;
+            width: point.lit ? 16px : 11px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: point.lit ? white : Theme.accent;
+            opacity: max(root.strength, point.lit ? 1 : 0);
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000070;
+            animate width, background { duration: Theme.quick; }
+        }
+        // Moves below the point where there is no room above.
+        if point.lit: Rectangle {
+            y: point.spot < 34px ? point.spot + 14px : point.spot - 34px;
+            width: value.preferred-width + 14px;
+            height: 21px;
+            border-radius: 7px;
+            background: #000000a8;
+            value := Label { text: (decibels > 0 ? "+" : "") + decibels; font-size: 11px; font-weight: 600; color: white; overflow: clip; horizontal-alignment: center; }
+        }
+        Label {
+            y: root.field + 4px;
+            height: root.foot - 4px;
+            text: point.names[band];
+            font-size: 11px;
+            color: point.lit ? Theme.text : Theme.muted;
+            horizontal-alignment: center;
+            overflow: clip;
+        }
+        touch := TouchArea {
+            function follow() {
+                App.move-band(band, (0.5 - self.mouse-y / root.field) * 2 * root.reach);
+            }
+            height: root.field;
+            y: 0;
+            mouse-cursor: ns-resize;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { self.follow(); }
+            }
+            moved => { if self.pressed { self.follow(); } }
+            double-clicked => { App.move-band(band, 0); }
+        }
+    }
+}
+
+component Presets inherits FlexboxLayout {
+    flex-wrap: wrap;
+    spacing: 7px;
+    for preset in App.eq-presets: Rectangle {
+        width: chip.width;
+        height: 28px;
+        chip := Chip {
+            x: 0;
+            text: preset.name;
+            tail: preset.own ? 12px : 0px;
+            selected: preset.selected;
+            clicked => { App.pick-preset(preset.name, preset.own); }
+        }
+        if preset.own: Rectangle {
+            x: parent.width - 22px;
+            width: 16px;
+            Icon { source: @image-url("icons/x.svg"); size: 12px; tint: (preset.selected ? Theme.base : Theme.text).with-alpha(remove.has-hover ? 1 : 0.45); }
+        }
+        remove := TouchArea {
+            x: parent.width - 22px;
+            width: preset.own ? 22px : 0px;
+            mouse-cursor: pointer;
+            clicked => { App.delete-preset(preset.name); }
+        }
+    }
+    Chip { text: "+ Save"; clicked => { App.save-preset(); } }
+}
+
+component Heading inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    alignment: center;
+    horizontal-stretch: 1;
+    spacing: 3px;
+    Label { text: root.title; font-weight: 600; font-size: 14px; }
+    if root.note != "": Label { text: root.note; color: Theme.muted; font-size: 12px; }
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.edge;
+}
+
+/// Everything about how songs sound. Used in the settings and above the player bar.
+export component SoundControls inherits VerticalLayout {
+    spacing: 12px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        Heading { title: "Equalizer"; note: App.eq-list-own ? "Only for " + App.eq-list : "Drag the points. Double-click one to reset it"; }
+        VerticalLayout {
+            alignment: center;
+            Switch { label: "Equalizer"; checked: App.equalizer; toggled => { App.equalizer = !App.equalizer; App.sound-changed(); } }
+        }
+    }
+    EqualizerGraph { }
+    Presets { }
+    if App.eq-list != "": SwitchRow {
+        title: "Own sound for " + App.eq-list;
+        note: App.eq-list-own ? "Everything else keeps your usual one" : "Gives what is playing now an equalizer of its own";
+        checked: App.eq-list-own;
+        changed-by-user => { App.toggle-own-sound(); }
+    }
+
+    Divider { }
+
+    HorizontalLayout {
+        spacing: 16px;
+        height: 24px;
+        Label { width: 76px; text: "Crossfade"; font-weight: 600; font-size: 14px; }
+        VerticalLayout {
+            alignment: center;
+            Bar {
+                label: "Crossfade";
+                value: App.crossfade / 12;
+                moved(value) => {
+                    if round(value * 12) != App.crossfade {
+                        App.crossfade = round(value * 12);
+                        App.sound-changed();
+                    }
+                }
+            }
+        }
+        Label { width: 32px; horizontal-alignment: right; color: Theme.muted; text: App.crossfade == 0 ? "Off" : App.crossfade + " s"; }
+    }
+    if App.crossfade > 0: SwitchRow {
+        title: "Leave albums alone";
+        note: "No fading while an album plays in order";
+        checked <=> App.keep-albums;
+        changed-by-user => { App.sound-changed(); }
+    }
+
+    Divider { }
+
+    SwitchRow {
+        title: "Even volume";
+        note: App.measured != "" ? App.measured : "Every song equally loud, without squashing it";
+        checked <=> App.even-volume;
+        changed-by-user => { App.sound-changed(); }
+    }
+    if App.even-volume: HorizontalLayout {
+        alignment: start;
+        spacing: 7px;
+        Chip { text: "Quiet"; selected: App.loudness == Loudness.quiet; clicked => { App.loudness = Loudness.quiet; App.sound-changed(); } }
+        Chip { text: "Normal"; selected: App.loudness == Loudness.normal; clicked => { App.loudness = Loudness.normal; App.sound-changed(); } }
+        Chip { text: "Loud"; selected: App.loudness == Loudness.loud; clicked => { App.loudness = Loudness.loud; App.sound-changed(); } }
+    }
+
+    Divider { }
+
+    Heading { title: "Sleep timer"; note: App.sleep-choice == 0 ? "Fades the music out and stops it" : "Stops " + App.sleep-left; }
+    FlexboxLayout {
+        flex-wrap: wrap;
+        spacing: 7px;
+        Chip { text: "Off"; selected: App.sleep-choice == 0; clicked => { App.set-sleep(0); } }
+        for minutes in [15, 30, 45, 60, 90]: Chip { text: minutes + " min"; selected: App.sleep-choice == minutes; clicked => { App.set-sleep(minutes); } }
+        Chip { text: "End of song"; selected: App.sleep-choice == -1; clicked => { App.set-sleep(-1); } }
+    }
+}
+
+/// The same, floating above the player bar.
+export component SoundPanel inherits Rectangle {
+    // A click next to it closes it, but the player bar stays within reach.
+    TouchArea { y: 0; height: parent.height - 98px; clicked => { App.sound-open = false; } }
+
+    Glass {
+        private property <float> shown: 0;
+        init => { self.shown = 1; }
+        animate shown { duration: Theme.quick * 1.3; easing: ease-out; }
+        floating: true;
+        x: root.width - self.width - 12px;
+        y: root.height - self.height - 108px + (1 - self.shown) * 16px;
+        width: 430px;
+        height: min(content.preferred-height + 56px, root.height - 120px);
+        opacity: self.shown;
+        clip: true;
+        TouchArea { }
+
+        HorizontalLayout {
+            x: 20px;
+            y: 14px;
+            width: parent.width - 32px;
+            height: 34px;
+            Label { horizontal-stretch: 1; text: "Sound"; font-family: Theme.display-font; font-size: 18px; font-weight: 700; }
+            IconButton { width: 32px; height: 32px; icon: @image-url("icons/x.svg"); label: "Close"; clicked => { App.sound-open = false; } }
+        }
+        ScrollView {
+            x: 20px;
+            y: 54px;
+            width: parent.width - 28px;
+            height: parent.height - 56px;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.width;
+            content-height: content.preferred-height;
+            content := SoundControls { x: 0; y: 0; width: 390px; padding-bottom: 12px; }
+        }
+    }
+}

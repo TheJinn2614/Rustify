@@ -12,7 +12,7 @@ use crossterm::terminal::{
 use crossterm::{execute, queue};
 
 use crate::db::Track;
-use crate::player::{Command, Player, State, Status};
+use crate::player::{Command, Mix, Player, State, Status};
 use crate::{clock, memory};
 
 const VOLUME_STEP: u8 = 5;
@@ -47,7 +47,7 @@ pub fn play(tracks: Vec<Track>, shuffled: bool, volume: u8) -> Result<()> {
     println!("space pause   n/p next/previous   \u{2190}/\u{2192} seek   \u{2191}/\u{2193} volume   s shuffle   q quit\n");
 
     let raw = RawMode::enter()?;
-    let player = Player::new(volume, || {});
+    let player = Player::new(volume, Mix::default(), Default::default(), || {});
     player.send(Command::Play {
         tracks,
         start: None,

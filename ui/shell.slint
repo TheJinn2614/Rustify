@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { App, Card, MenuEntry, Page, RepeatMode, Side, StageMode } from "state.slint";
-import { Glass, Label, Icon, IconButton, Cover, Bar, NowPlaying, PillButton, MenuTouch } from "widgets.slint";
+import { Glass, Label, Icon, IconButton, Cover, Bar, NowPlaying, PillButton, MenuTouch, Chip } from "widgets.slint";
 
 component NavItem inherits Rectangle {
     in property <image> icon;
@@ -30,27 +30,6 @@ component NavItem inherits Rectangle {
         }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { App.open(root.section); } }
-}
-
-component Chip inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected;
-    callback clicked;
-    height: 28px;
-    /// Space on either side of the text.
-    in property <length> margin: 12px;
-    width: label.preferred-width + 2 * root.margin;
-    border-radius: 14px;
-    background: root.selected ? Theme.text.with-alpha(0.92) : touch.has-hover ? Theme.fill-hover : Theme.fill;
-    animate background { duration: Theme.quick; }
-    label := Label {
-        text: root.text;
-        font-size: 12px;
-        font-weight: 600;
-        overflow: clip;
-        color: root.selected ? Theme.base : Theme.text;
-    }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component LibraryItem inherits Rectangle {
@@ -578,14 +557,24 @@ export component PlayerBar inherits Glass {
             VerticalLayout {
                 alignment: center;
                 IconButton {
+                    icon: App.sleep-choice != 0 ? @image-url("icons/moon.svg") : @image-url("icons/sliders-vertical.svg");
+                    icon-size: 17px;
+                    active: App.sound-open || App.sleep-choice != 0;
+                    label: App.sleep-choice != 0 ? "Stops " + App.sleep-left : "Equalizer, crossfade and sleep timer";
+                    clicked => { App.sound-open = !App.sound-open; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
                     icon: App.volume == 0 ? @image-url("icons/volume-x.svg") : App.volume < 0.5 ? @image-url("icons/volume-1.svg") : @image-url("icons/volume-2.svg");
                     label: App.volume == 0 ? "Unmute" : "Mute";
                     clicked => { App.toggle-mute(); }
                 }
             }
-            if root.width > 860px: VerticalLayout {
+            if root.width > 900px: VerticalLayout {
                 alignment: center;
-                width: min(104px, root.width * 0.12);
+                width: min(104px, root.side - 200px);
                 Bar { label: "Volume"; value: App.volume; moved(value) => { App.set-volume(value); } }
             }
         }

@@ -15,6 +15,7 @@ import { SearchPage } from "search.slint";
 import { Stage } from "stage.slint";
 import { ImportPage } from "import.slint";
 import { SettingsPage } from "settings.slint";
+import { SoundPanel } from "sound.slint";
 
 export { App, Theme, Icons }
 
@@ -47,7 +48,9 @@ export component MainWindow inherits Window {
 
     keys := FocusScope {
         key-pressed(event) => {
-            if App.stage != StageMode.off && (event.text == Key.Escape || event.text == Key.F11 || event.text == "f") {
+            if App.sound-open && event.text == Key.Escape {
+                App.sound-open = false;
+            } else if App.stage != StageMode.off && (event.text == Key.Escape || event.text == Key.F11 || event.text == "f") {
                 if event.text == Key.Escape { App.close-stage(); } else { App.toggle-fullscreen(); }
             } else if App.stage == StageMode.off && event.modifiers.control && event.text == "f" && App.page == Page.tracks {
                 App.list-search-open = true;
@@ -169,8 +172,12 @@ export component MainWindow inherits Window {
         opacity: root.stage-shown;
     }
 
+    if App.sound-open: SoundPanel { width: 100%; height: 100%; }
+    property <bool> sound-open: App.sound-open;
+    changed sound-open => { if !self.sound-open { keys.focus(); } }
+
     // Drag the sidebar's edge to resize it.
-    if App.sidebar-open && App.stage == StageMode.off: TouchArea {
+    if App.sidebar-open && !App.sound-open && App.stage == StageMode.off: TouchArea {
         x: 12px + App.sidebar-width;
         width: 12px;
         mouse-cursor: ew-resize;

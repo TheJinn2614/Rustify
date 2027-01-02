@@ -7,10 +7,11 @@ use std::time::Duration;
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
 
+use crate::loudness::Level;
 use crate::tags::Metadata;
 
 /// Bump this and add a step in `migrate` whenever the tables change.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE volumes (
@@ -84,6 +85,28 @@ CREATE TABLE downloads (
     track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 ";
+
+const SCHEMA_V5: &str = "
+-- How loud each song is, for the version of its file with this date. Without a loudness it
+-- couldn't be measured.
+CREATE TABLE levels (
+    track_id  INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    mtime_ms  INTEGER NOT NULL,
+    loudness  REAL,
+    peak      REAL,
+    start_ms  INTEGER,
+    end_ms    INTEGER
+);
+
+-- Where a song's cover is on the internet. Empty if it was looked for and isn't there.
+CREATE TABLE cover_links (
+    track_id  INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    address   TEXT NOT NULL
+);
+";
+
+/// The first ones were not compared with the cover the user knows.
+const SCHEMA_V6: &str = "DELETE FROM cover_links;";
 
 pub struct Library {
     conn: Connection,
@@ -410,12 +433,82 @@ impl Library {
         )?)
     }
 
+    /// Every measured song with the version of its file.
+    pub fn levels(&self) -> Result<Vec<(i64, i64, Option<Level>)>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT track_id, mtime_ms, loudness, peak, start_ms, end_ms FROM levels")?;
+        let rows = statement.query_map([], |row| {
+            let loudness: Option<f32> = row.get(2)?;
+            let level = match loudness {
+                Some(loudness) => Some(Level {
+                    loudness,
+                    peak: row.get(3)?,
+                    start_ms: row.get(4)?,
+                    end_ms: row.get(5)?,
+                }),
+                None => None,
+            };
+            Ok((row.get(0)?, row.get(1)?, level))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_level(&self, track: i64, mtime: i64, level: Option<Level>) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO levels (track_id, mtime_ms, loudness, peak, start_ms, end_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                track,
+                mtime,
+                level.map(|level| level.loudness),
+                level.map(|level| level.peak),
+                level.map(|level| level.start_ms),
+                level.map(|level| level.end_ms),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The address of a song's cover. Empty if there is none, None if nobody looked yet.
+    pub fn cover_link(&self, track: i64) -> Result<Option<String>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT address FROM cover_links WHERE track_id = ?1")?;
+        let mut rows = statement.query([track])?;
+        Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
+    }
+
+    pub fn save_cover_link(&self, track: i64, address: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO cover_links (track_id, address) VALUES (?1, ?2)",
+            params![track, address],
+        )?;
+        Ok(())
+    }
+
     pub fn remember_download(&self, source: &str, track: i64) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO downloads (source, track_id) VALUES (?1, ?2)",
             params![source, track],
         )?;
         Ok(())
+    }
+
+    /// Its cover changed, so the address no longer fits.
+    pub fn forget_cover_link(&self, track: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM cover_links WHERE track_id = ?1", [track])?;
+        Ok(())
+    }
+
+    /// The upload a song was downloaded from.
+    pub fn source_of(&self, track: i64) -> Result<Option<String>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT source FROM downloads WHERE track_id = ?1")?;
+        let mut rows = statement.query([track])?;
+        Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
     }
 
     /// Songs by the upload they came from, without those whose file is gone.
@@ -536,6 +629,12 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     }
     if version < 4 {
         tx.execute_batch(SCHEMA_V4)?;
+    }
+    if version < 5 {
+        tx.execute_batch(SCHEMA_V5)?;
+    }
+    if version < 6 {
+        tx.execute_batch(SCHEMA_V6)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

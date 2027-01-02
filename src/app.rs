@@ -5,6 +5,7 @@ mod import;
 mod lyrics;
 mod models;
 mod online;
+mod sound;
 mod stage;
 mod visualizer;
 
@@ -30,6 +31,7 @@ use import::Importer;
 use lyrics::LyricsView;
 use models::{CardItem, CardModel, CoverStore, SongModel};
 use online::Online;
+use sound::SoundView;
 use stage::StageView;
 use visualizer::Visualizer;
 
@@ -141,6 +143,8 @@ enum Dialog {
     /// Creates a playlist with these songs in it.
     New(Vec<i64>),
     Rename(i64),
+    /// Keeps the equalizer as it is under a name.
+    Preset,
     Delete(i64),
 }
 
@@ -166,6 +170,8 @@ struct App {
     theme_changed: Option<SystemTime>,
     song_accent: Option<Rgb>,
     title_bar: Rgb,
+    /// The average colour of the background.
+    surroundings: Rgb,
     fade_backdrop: bool,
     /// Lets go of the background that faded out.
     backdrop_timer: Timer,
@@ -184,6 +190,7 @@ struct App {
     importer: Importer,
     stage: StageView,
     lyrics: LyricsView,
+    sound: SoundView,
     /// Waiting for the user to copy them.
     wanted_lyrics: Option<lyrics::Wanted>,
 
@@ -202,8 +209,11 @@ struct App {
     history: Vec<String>,
     history_at: usize,
     current: Option<Track>,
+    next_up: Option<Track>,
     /// The name of the list that is playing, such as a playlist's.
     source: String,
+    /// What it is, such as `playlist:3`. Empty if it isn't a page of its own.
+    list: String,
     /// Whether the current song was already counted as played.
     counted: bool,
     volume_before_mute: u8,
@@ -231,7 +241,9 @@ impl App {
 
         // The engine may report several changes before the interface gets to look.
         let waiting = Arc::new(AtomicBool::new(false));
-        let player = Player::new(settings.volume, move || {
+        let sound = SoundView::new(&library);
+        let (mix, levels) = (settings.sound.mix(), sound.levels());
+        let player = Player::new(settings.volume, mix, levels, move || {
             if !waiting.swap(true, Ordering::AcqRel) {
                 let waiting = waiting.clone();
                 send_to_app(move |app| {
@@ -251,6 +263,7 @@ impl App {
             theme_changed: None,
             song_accent: None,
             title_bar: Rgb::default(),
+            surroundings: Rgb::default(),
             fade_backdrop: false,
             backdrop_timer: Timer::default(),
             tidy_timer: Timer::default(),
@@ -268,7 +281,9 @@ impl App {
             history: vec!["home".into()],
             history_at: 0,
             current: None,
+            next_up: None,
             source: String::new(),
+            list: String::new(),
             counted: false,
             volume_before_mute: settings.volume.max(10),
             visualizer: Visualizer::new(),
@@ -280,6 +295,7 @@ impl App {
             copy_timer: Timer::default(),
             stage: StageView::new(),
             lyrics: LyricsView::default(),
+            sound,
             wanted_lyrics: None,
             importer: Importer::new(online.import_rows()),
             online,
@@ -334,6 +350,7 @@ impl App {
         self.start_online();
         self.start_importer();
         self.start_media_controls();
+        self.start_sound();
         self.look_for_update();
         self.player.send(Command::SetRepeat(self.settings.repeat));
         let last = self
@@ -343,7 +360,13 @@ impl App {
         if let Some(last) = last {
             let all = self.catalogue.tracks_for("songs");
             let start = all.iter().position(|&index| index == last);
-            self.play("All songs", all, start, self.settings.shuffled, true);
+            self.play(
+                ("All songs", "songs"),
+                all,
+                start,
+                self.settings.shuffled,
+                true,
+            );
         }
         if !self.library.roots().unwrap_or_default().is_empty() {
             self.scan(None, true);
@@ -442,12 +465,12 @@ impl App {
 
             on_play_list(shuffled) => |app, shuffled: bool| {
                 let tracks = app.songs.indexes();
-                app.play(&app.open_title(), tracks, (!shuffled).then_some(0), shuffled, false);
+                app.play((&app.open_title(), &app.section().to_string()), tracks, (!shuffled).then_some(0), shuffled, false);
             };
             on_play_index(row) => |app, row: i32| {
                 let tracks = app.songs.indexes();
                 let shuffled = app.settings.shuffled;
-                app.play(&app.open_title(), tracks, Some(row as usize), shuffled, false);
+                app.play((&app.open_title(), &app.section().to_string()), tracks, Some(row as usize), shuffled, false);
             };
             on_click_song(row, toggle, range) => |app, row: i32, toggle: bool, range: bool| {
                 app.songs.click(row as usize, toggle, range);
@@ -528,6 +551,10 @@ impl App {
             on_pick_theme(id) => |app, id: slint::SharedString| {
                 app.use_theme(&id);
                 app.settings.look = app.theme.look;
+                if app.theme.from_song {
+                    // Without the cover there would be no colours to take.
+                    app.settings.background = Background::Song;
+                }
                 app.show_look();
                 app.apply_look(true);
                 app.save_soon();
@@ -561,6 +588,19 @@ impl App {
                     ui::Background::Picture => app.pick_picture(),
                 }
             };
+
+            on_sound_changed() => |app| app.sound_changed();
+            on_move_band(band, decibels) => |app, band: i32, decibels: f32| {
+                app.move_band(band as usize, decibels);
+            };
+            on_pick_preset(name, own) => |app, name: slint::SharedString, own: bool| {
+                app.pick_preset(&name, own);
+            };
+            on_save_preset() => |app| app.ask_preset_name();
+            on_delete_preset(name) => |app, name: slint::SharedString| app.delete_preset(&name);
+            on_toggle_own_sound() => |app| app.toggle_own_sound();
+            on_set_sleep(minutes) => |app, minutes: i32| app.set_sleep(minutes);
+            on_discord_changed() => |app| app.discord_changed();
 
             on_add_folder() => |app| app.add_folder();
             on_rescan() => |app| app.scan(None, false);
@@ -896,6 +936,7 @@ impl App {
                 text = name(*id);
                 ("Rename playlist", "Rename")
             }
+            Dialog::Preset => ("Name this sound", "Save"),
             Dialog::Delete(id) => {
                 let name = name(*id);
                 note = format!("\"{name}\" will be gone for good. Its songs stay in your library.");
@@ -928,10 +969,15 @@ impl App {
                         .try_for_each(|&song| self.library.add_to_playlist(id, song).map(|_| ()))
                 })
             }
+            Dialog::Preset => {
+                self.save_preset(name);
+                return;
+            }
             Dialog::Rename(_) if name.is_empty() => return,
             Dialog::Rename(id) => self.library.rename_playlist(id, name),
             Dialog::Delete(id) => {
                 let result = self.library.delete_playlist(id);
+                self.settings.sound.lists.remove(&format!("playlist:{id}"));
                 self.forget_page(&format!("playlist:{id}"));
                 result
             }
@@ -1225,7 +1271,8 @@ impl App {
                 let songs = menu.songs.iter();
                 let indexes = songs.filter_map(|&id| self.catalogue.index_of(id));
                 let title = self.open_title();
-                self.play(&title, indexes.collect(), Some(0), false, false);
+                let list = self.section().to_string();
+                self.play((&title, &list), indexes.collect(), Some(0), false, false);
             }
             "like" if menu.songs.len() > 1 => self.like_all(&menu.songs),
             "play" if menu.queue_index.is_some() => {
@@ -1239,7 +1286,7 @@ impl App {
             }
             "play" => match menu.row {
                 Some(row) => self.play(
-                    &self.open_title(),
+                    (&self.open_title(), &self.section().to_string()),
                     self.songs.indexes(),
                     Some(row),
                     self.settings.shuffled,
@@ -1247,13 +1294,19 @@ impl App {
                 ),
                 None if menu.target == "songs" => {
                     let all = self.catalogue.tracks_for("songs");
-                    self.play("All songs", all, Some(0), false, false);
+                    self.play(("All songs", "songs"), all, Some(0), false, false);
                 }
                 None => self.play_card(&menu.target),
             },
             "shuffle" => {
                 let indexes = self.catalogue.tracks_for(&menu.target);
-                self.play(&self.title_of(&menu.target).0, indexes, None, true, false);
+                self.play(
+                    (&self.title_of(&menu.target).0, &menu.target),
+                    indexes,
+                    None,
+                    true,
+                    false,
+                );
             }
             "queue" => self.enqueue(&menu.songs, false),
             "next" => self.enqueue(&menu.songs, true),
@@ -1342,10 +1395,10 @@ impl App {
 
     // ---- Playing ----
 
-    /// Replaces the queue with a list. `source` is its name.
+    /// Replaces the queue with a list, given by its name and what it is.
     fn play(
         &mut self,
-        source: &str,
+        (source, list): (&str, &str),
         indexes: Vec<usize>,
         start: Option<usize>,
         shuffled: bool,
@@ -1355,6 +1408,8 @@ impl App {
             return;
         }
         self.source = source.into();
+        self.list = list.into();
+        self.equalize();
         self.state().set_queue_source(source.into());
         let tracks = self.catalogue.tracks();
         if !paused && self.settings.shuffled != shuffled {
@@ -1374,11 +1429,11 @@ impl App {
         if let Some(index) = id.and_then(|id| self.catalogue.index_of(id)) {
             let shelf = self.catalogue.jump_back_in();
             let start = shelf.iter().position(|&other| other == index);
-            self.play("Jump back in", shelf, start, false, false);
+            self.play(("Jump back in", ""), shelf, start, false, false);
         } else {
             let shuffled = key == "songs";
             self.play(
-                &self.title_of(key).0,
+                (&self.title_of(key).0, key),
                 self.catalogue.tracks_for(key),
                 (!shuffled).then_some(0),
                 shuffled,
@@ -1392,7 +1447,13 @@ impl App {
         let all = self.catalogue.tracks_for("songs");
         let index = self.catalogue.index_of(id);
         if let Some(start) = all.iter().position(|&other| Some(other) == index) {
-            self.play("All songs", all, Some(start), self.settings.shuffled, false);
+            self.play(
+                ("All songs", "songs"),
+                all,
+                Some(start),
+                self.settings.shuffled,
+                false,
+            );
         }
     }
 
@@ -1407,7 +1468,7 @@ impl App {
         };
         if self.current.is_none() {
             let indexes = ids.iter().filter_map(|&id| self.catalogue.index_of(id));
-            self.play("Queue", indexes.collect(), Some(0), false, false);
+            self.play(("Queue", ""), indexes.collect(), Some(0), false, false);
             return;
         }
         let what = match songs.len() {
@@ -1494,6 +1555,8 @@ impl App {
         let current = status.current().cloned();
         let changed = current.as_ref().map(|track| track.id) != self.current.as_ref().map(|t| t.id);
         self.current = current;
+        let next = status.upcoming.first().and_then(|&i| status.tracks.get(i));
+        self.next_up = next.cloned();
         let state = self.state();
         state.set_playing(matches!(status.state, State::Playing | State::Loading));
         if self.current.is_some() {
@@ -1524,6 +1587,8 @@ impl App {
         self.show_position();
         self.follow_lyrics();
         self.show_media_state();
+        self.check_sleep(status.state);
+        self.tell_discord();
         self.update_timers();
     }
 
@@ -1670,6 +1735,9 @@ impl App {
                     self.covers.forget_one(&key);
                     self.show_covers_of(&key);
                     self.redress_stage(&key);
+                    if let Key::Song(id) = key {
+                        self.cover_link_outdated(id);
+                    }
                     let current = self.current.as_ref().map(|track| Key::Song(track.id));
                     if current == Some(key) {
                         self.show_media_song();
@@ -1758,6 +1826,8 @@ impl App {
         }
         self.song_accent = backdrop.accent;
         self.title_bar = backdrop.top;
+        self.surroundings = backdrop.average;
+        self.show_panels();
         self.show_accent();
         self.colour_title_bar();
     }
@@ -1803,7 +1873,10 @@ impl App {
     }
 
     fn colour_title_bar(&self) {
-        window::colour_title_bar(self.ui.window(), self.title_bar, self.theme.text);
+        // The cover screen has its own colours.
+        if !self.stage_is_open() {
+            window::colour_title_bar(self.ui.window(), self.title_bar, self.theme.text);
+        }
     }
 
     fn set_background(&mut self, background: Background) {
@@ -1936,19 +2009,27 @@ impl App {
         let look = &self.settings.look;
         let colours = self.ui.global::<ui::Theme>();
         colours.set_text(self.theme.text.to_slint());
-        colours.set_panel(self.theme.panel.to_slint());
-        colours.set_base(
-            self.theme
-                .gradient(0.5)
-                .mix(self.theme.panel, 0.5)
-                .to_slint(),
-        );
+        self.show_panels();
         colours.set_dark(self.theme.text.luminance() > 0.5);
         colours.set_panel_opacity(0.05 + 0.9 * (1.0 - look.transparency));
         colours.set_glass_blur(look.glass_blur * 56.0);
         colours.set_radius(look.rounding * 32.0);
         self.show_accent();
         self.paint(fade);
+    }
+
+    fn show_panels(&self) {
+        let (panel, base) = if self.theme.from_song && self.surroundings != Rgb::default() {
+            // Smoked glass in the cover's own tone, dark enough for white text.
+            let dark = self.surroundings.mix(Rgb([0; 3]), 0.72);
+            (dark, self.surroundings.mix(dark, 0.6))
+        } else {
+            let middle = self.theme.gradient(0.5);
+            (self.theme.panel, middle.mix(self.theme.panel, 0.5))
+        };
+        let colours = self.ui.global::<ui::Theme>();
+        colours.set_panel(panel.to_slint());
+        colours.set_base(base.to_slint());
     }
 
     fn show_accent(&self) {
@@ -2095,6 +2176,7 @@ impl App {
         }
         self.show_library();
         self.show_current();
+        self.measure_library();
     }
 
     // ---- The rest ----

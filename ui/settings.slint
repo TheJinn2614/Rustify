@@ -1,7 +1,8 @@
 import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { App, ThemeCard, Background } from "state.slint";
-import { Glass, Label, Icon, IconButton, PillButton, Bar, Switch } from "widgets.slint";
+import { App, ThemeCard, Background, DiscordLine } from "state.slint";
+import { Glass, Label, Icon, IconButton, PillButton, Bar, SwitchRow, Chip } from "widgets.slint";
+import { SoundControls } from "sound.slint";
 
 component Section inherits Glass {
     in property <string> title;
@@ -34,28 +35,6 @@ component SliderRow inherits HorizontalLayout {
         }
     }
     Label { width: 44px; horizontal-alignment: right; color: Theme.muted; text: round(root.value * 100) + "%"; }
-}
-
-component SwitchRow inherits HorizontalLayout {
-    in property <string> title;
-    in property <string> note;
-    in-out property <bool> checked;
-    callback changed-by-user();
-    spacing: 16px;
-    VerticalLayout {
-        alignment: center;
-        spacing: 3px;
-        Label { text: root.title; font-weight: 500; }
-        if root.note != "": Label { text: root.note; color: Theme.muted; font-size: 12px; }
-    }
-    VerticalLayout {
-        alignment: center;
-        Switch {
-            label: root.title;
-            checked: root.checked;
-            toggled => { root.checked = !root.checked; root.changed-by-user(); }
-        }
-    }
 }
 
 component ThemeTile inherits Rectangle {
@@ -217,6 +196,43 @@ export component SettingsPage inherits ScrollView {
             HorizontalLayout {
                 alignment: start;
                 PillButton { text: "Reset to theme defaults"; icon: @image-url("icons/refresh-cw.svg"); clicked => { App.reset-look(); } }
+            }
+        }
+
+        Section {
+            title: "Sound";
+            SoundControls { }
+        }
+
+        Section {
+            title: "Discord";
+            note: "Shows what you are listening to on your profile, as long as Discord is open on this PC.";
+            SwitchRow {
+                title: "Show my music on Discord";
+                note: !App.discord ? "Cover, song, artist and how far it is"
+                    : App.discord-state == "" ? "Shows up as soon as something plays"
+                    : App.discord-state;
+                checked <=> App.discord;
+                changed-by-user => { App.discord-changed(); }
+            }
+            if App.discord: HorizontalLayout {
+                spacing: 8px;
+                height: 30px;
+                Label { horizontal-stretch: 1; text: "Under your name"; font-weight: 500; }
+                VerticalLayout { alignment: center; Chip { text: "Song"; selected: App.discord-line == DiscordLine.song; clicked => { App.discord-line = DiscordLine.song; App.discord-changed(); } } }
+                VerticalLayout { alignment: center; Chip { text: "Artist"; selected: App.discord-line == DiscordLine.artist; clicked => { App.discord-line = DiscordLine.artist; App.discord-changed(); } } }
+                VerticalLayout { alignment: center; Chip { text: "Rustify"; selected: App.discord-line == DiscordLine.app; clicked => { App.discord-line = DiscordLine.app; App.discord-changed(); } } }
+            }
+            if App.discord: SwitchRow {
+                title: "Hide which song it is";
+                note: "Only shows that you are listening to something";
+                checked <=> App.discord-hide;
+                changed-by-user => { App.discord-changed(); }
+            }
+            if App.discord: SwitchRow {
+                title: "Keep it there while paused";
+                checked <=> App.discord-keep;
+                changed-by-user => { App.discord-changed(); }
             }
         }
 

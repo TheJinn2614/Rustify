@@ -7,6 +7,7 @@ use slint::{ComponentHandle, Image, Timer};
 use super::catalogue::artist_name;
 use super::{run_while, ui, with_app, App, FADED_OUT};
 use crate::covers::{self, Key};
+use crate::theme::Rgb;
 use crate::{stage, window};
 
 /// Without moving the mouse for this long, everything but the art fades away.
@@ -37,6 +38,11 @@ pub struct StageView {
     named: Option<i64>,
     wave: String,
     keeps_screen_on: bool,
+    /// The background's colours as they are on screen, for the title bar to go along with.
+    mist: Vec<u8>,
+    /// What the title bar looks like, and when it last changed.
+    bar: Option<[f32; 3]>,
+    bar_at: Instant,
 }
 
 impl StageView {
@@ -57,6 +63,9 @@ impl StageView {
             named: None,
             wave: String::new(),
             keeps_screen_on: false,
+            mist: Vec::new(),
+            bar: None,
+            bar_at: Instant::now(),
         }
     }
 }
@@ -98,6 +107,9 @@ impl App {
         self.state().set_stage_asleep(false);
         self.set_fullscreen(false);
         self.stage.song = None;
+        self.stage.bar = None;
+        self.stage.mist = Vec::new();
+        self.colour_title_bar();
         self.update_timers();
         // The pictures take a few megabytes, so they go once the screen has faded out.
         self.stage.swap.start(
@@ -158,6 +170,7 @@ impl App {
             return;
         }
         self.stage.song = Some(song);
+        self.stage.mist = art.mist.as_bytes().to_vec();
         let art = ui::StageArt {
             cover: art.cover.map(Image::from_rgb8).unwrap_or_default(),
             mist: Image::from_rgb8(art.mist),
@@ -273,12 +286,37 @@ impl App {
                 self.stir_stage();
             }
         }
-        let editing = self.state().get_lyrics_editing();
+        self.follow_title_bar();
+        let editing = self.state().get_lyrics_editing() || self.state().get_sound_open();
         if self.stage.moved.elapsed() > SLEEP_AFTER && !editing && !self.state().get_stage_asleep()
         {
             self.state().set_stage_asleep(true);
         }
         self.update_timers();
+    }
+
+    /// Keeps the title bar in the colour of what moves below it.
+    fn follow_title_bar(&mut self) {
+        /// Often enough to look smooth in something this slow.
+        const EVERY: Duration = Duration::from_millis(90);
+        let passed = self.stage.bar_at.elapsed();
+        if !self.stage_is_open() || self.stage.mist.is_empty() || passed < EVERY {
+            return;
+        }
+        self.stage.bar_at = Instant::now();
+        let size = self.ui.window().size();
+        let size = size.to_logical(self.ui.window().scale_factor());
+        let wanted = stage::top(&self.stage.mist, (size.width, size.height), self.stage.time);
+        let wanted = wanted.0.map(f32::from);
+        // Glides over along with a new song's picture.
+        let step = (passed.as_secs_f32() * 3.5).min(1.0);
+        let before = self.stage.bar.unwrap_or(wanted);
+        let now = std::array::from_fn(|i| before[i] + (wanted[i] - before[i]) * step);
+        let round = |colour: [f32; 3]| Rgb(colour.map(|c| c.round() as u8));
+        if self.stage.bar.map(round) != Some(round(now)) {
+            window::colour_title_bar(self.ui.window(), round(now), Rgb([255; 3]));
+        }
+        self.stage.bar = Some(now);
     }
 
     fn draw_frame(&mut self) {
@@ -299,6 +337,7 @@ impl App {
         self.stage.pulse += (beat - self.stage.pulse) * (speed * passed).min(1.0);
 
         self.follow_lyrics();
+        self.follow_title_bar();
         let state = self.ui.global::<ui::App>();
         state.set_stage_time(self.stage.time);
         state.set_stage_pulse(self.stage.pulse);

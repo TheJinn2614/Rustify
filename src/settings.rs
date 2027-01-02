@@ -2,11 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::player::Repeat;
+use crate::discord::Line;
+use crate::equalizer::{Bands, FLAT};
+use crate::player::{Mix, Repeat};
 use crate::theme::Look;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -41,6 +44,90 @@ pub enum Sort {
     Length,
 }
 
+/// How loud songs are made when they are all played equally loud.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Loudness {
+    Quiet,
+    #[default]
+    Normal,
+    Loud,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    /// Plays every song equally loud.
+    pub even: bool,
+    pub loudness: Loudness,
+    /// Seconds one song fades into the next.
+    pub crossfade: u8,
+    /// Doesn't fade between songs of an album that plays in order.
+    pub keep_albums: bool,
+    pub equalizer: bool,
+    pub bands: Bands,
+    /// The user's own presets.
+    pub presets: BTreeMap<String, Bands>,
+    /// Lists with a sound of their own, such as `playlist:3`.
+    pub lists: BTreeMap<String, Bands>,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            even: true,
+            loudness: Loudness::Normal,
+            crossfade: 0,
+            keep_albums: true,
+            equalizer: false,
+            bands: FLAT,
+            presets: BTreeMap::new(),
+            lists: BTreeMap::new(),
+        }
+    }
+}
+
+impl Sound {
+    pub const LONGEST_CROSSFADE: u8 = 12;
+
+    pub fn mix(&self) -> Mix {
+        let loudness = match self.loudness {
+            Loudness::Quiet => -19.0,
+            Loudness::Normal => -14.0,
+            Loudness::Loud => -11.0,
+        };
+        let seconds = self.crossfade.min(Self::LONGEST_CROSSFADE);
+        Mix {
+            crossfade: Duration::from_secs(seconds as u64),
+            keep_albums: self.keep_albums,
+            loudness: self.even.then_some(loudness),
+        }
+    }
+}
+
+/// The song on the user's Discord profile.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnDiscord {
+    pub on: bool,
+    pub line: Line,
+    /// Shows that something is playing, but not what.
+    pub hide_song: bool,
+    /// Stays there while the music is paused.
+    pub keep_paused: bool,
+}
+
+impl Default for OnDiscord {
+    fn default() -> Self {
+        Self {
+            on: false,
+            line: Line::Song,
+            hide_song: false,
+            keep_paused: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -66,6 +153,8 @@ pub struct Settings {
     /// Whether the cover screen's background drifts.
     pub stage_motion: bool,
     pub look: Look,
+    pub sound: Sound,
+    pub discord: OnDiscord,
     /// Lists that aren't in their own order.
     pub sorts: BTreeMap<String, Sort>,
 }
@@ -91,6 +180,8 @@ impl Default for Settings {
             last_track: None,
             stage_motion: true,
             look: Look::default(),
+            sound: Sound::default(),
+            discord: OnDiscord::default(),
             sorts: BTreeMap::new(),
         }
     }
@@ -128,6 +219,12 @@ mod tests {
             repeat: Repeat::One,
             picture: Some("D:\\a.png".into()),
             sorts: [("album:a\u{1f}b".to_string(), Sort::Title)].into(),
+            sound: Sound {
+                crossfade: 5,
+                presets: [("Mine".to_string(), [1.5; 10])].into(),
+                lists: [("playlist:3".to_string(), FLAT)].into(),
+                ..Sound::default()
+            },
             ..Settings::default()
         };
         settings.save(&path)?;

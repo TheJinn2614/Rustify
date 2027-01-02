@@ -78,6 +78,83 @@ pub fn scene(cover: &RgbImage) -> Scene {
     }
 }
 
+/// The colour along the top of the cover screen after `time` seconds, for the title bar. Works out
+/// what the interface draws there from the mist, which has to be as wide as it is high.
+pub fn top(mist: &[u8], (width, height): (f32, f32), time: f32) -> Rgb {
+    const POINTS: usize = 24;
+    let side = MIST as usize;
+    if mist.len() < side * side * 3 {
+        return Rgb::default();
+    }
+    // Speeds are in degrees a second.
+    let angle = |degrees: f32| (time * degrees).to_radians();
+    let reach = width.hypot(height);
+    // Each layer's middle, width and rotation.
+    let layers = [
+        (
+            (0.5 + 0.05 * angle(7.0).sin(), 0.5 + 0.05 * angle(5.0).cos()),
+            1.14,
+            angle(1.7),
+        ),
+        (
+            (
+                0.24 + 0.17 * angle(9.0).sin(),
+                0.28 + 0.2 * angle(11.0).cos(),
+            ),
+            0.78,
+            angle(-2.6),
+        ),
+        (
+            (
+                0.8 + 0.15 * angle(8.0).cos(),
+                0.76 + 0.2 * angle(10.0).sin(),
+            ),
+            0.7,
+            angle(3.1) + 140f32.to_radians(),
+        ),
+    ];
+    let mut sum = [0.0f32; 3];
+    for point in 0..POINTS {
+        let x = (point as f32 + 0.5) / POINTS as f32 * width;
+        let mut colour = [0.0f32; 3];
+        for (i, &((left, top), size, turned)) in layers.iter().enumerate() {
+            let size = size * reach;
+            let (dx, dy) = (x - left * width, -top * height);
+            let (sin, cos) = turned.sin_cos();
+            // Turned back, to find the spot in the picture.
+            let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin);
+            let (u, v) = (u / size + 0.5, v / size + 0.5);
+            if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                continue;
+            }
+            let (column, row) = ((u * side as f32) as usize, (v * side as f32) as usize);
+            // The clouds are the mist turned over, fading out to their edges.
+            let (column, share) = if i == 0 {
+                (column, 1.0)
+            } else {
+                let away = (u - 0.5).hypot(v - 0.5) * 2.0;
+                let opacity = if i == 1 { 0.85 } else { 0.8 };
+                (side - 1 - column, smooth(1.0 - away) * opacity)
+            };
+            let pixel = &mist[(row * side + column) * 3..][..3];
+            for c in 0..3 {
+                colour[c] += (pixel[c] as f32 - colour[c]) * share;
+            }
+        }
+        // It gets darker towards the corners.
+        let away = (x - width / 2.0).hypot(height / 2.0) / (reach / 2.0);
+        let shade = if away < 0.55 {
+            0.11 * away / 0.55
+        } else {
+            0.11 + 0.33 * (away - 0.55) / 0.45
+        };
+        for c in 0..3 {
+            sum[c] += colour[c] * (1.0 - shade);
+        }
+    }
+    Rgb(sum.map(|c| (c / POINTS as f32).round() as u8))
+}
+
 /// Fine grain to lay over everything, which hides the bands that large soft gradients show.
 pub fn grain() -> RgbaImage {
     let mut noise = Noise::default();
@@ -178,6 +255,29 @@ pub fn wave(levels: &[f32], time: f32, lift: f32, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_colour_along_the_top() {
+        let side = MIST as usize;
+        let plain = [200, 100, 50].repeat(side * side);
+        for time in [0.0, 13.0, 500.0] {
+            let Rgb([r, g, b]) = top(&plain, (1240.0, 780.0), time);
+            assert!((140..200).contains(&r), "{r}");
+            assert!(r.abs_diff(g * 2) <= 2 && g.abs_diff(b * 2) <= 2);
+        }
+        // Red above blue, and hardly turned yet.
+        let halves: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                if i / side < side / 2 {
+                    [200, 0, 0]
+                } else {
+                    [0, 0, 200]
+                }
+            })
+            .collect();
+        let Rgb([r, _, b]) = top(&halves, (1240.0, 780.0), 0.0);
+        assert!(r > b * 2, "{r} {b}");
+    }
 
     #[test]
     fn stays_dark_enough_and_fades_out() {

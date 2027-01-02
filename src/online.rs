@@ -127,33 +127,17 @@ impl Client {
         artist: &str,
         length: Option<Duration>,
     ) -> Result<Found> {
-        let lead = lead(artist);
-        let query = format!("{} {}", without_brackets(title), lead);
-
-        pause(&mut self.last_deezer, DEEZER_PAUSE);
-        let reply: DeezerReply = self.ask(&self.deezer, &[("q", &query), ("limit", "15")])?;
-        let song = reply
-            .data
-            .into_iter()
-            .find(|song| is_same(title, artist, &song.title, &song.artist.name));
-        if let Some(song) = song {
-            // Without a picture, Deezer links to a blank one that has no ID in its address.
-            let real = |url: &String| !url.contains("/artist//") && !url.contains("/cover//");
-            let cover = song.album.cover_xl.filter(real);
-            let belongs = plain(lead) == plain(&song.artist.name);
-            let picture = song.artist.picture_xl.filter(real).filter(|_| belongs);
-            if let Some(cover) = cover {
-                return Ok(Found {
-                    cover: Some(self.download(&cover)?),
-                    // Nice to have, so a failure here doesn't lose the cover.
-                    artist_picture: picture.and_then(|url| self.download(&url).ok()),
-                    searched_uploads: false,
-                });
-            }
+        if let Some((cover, picture)) = self.on_deezer(title, artist)? {
+            return Ok(Found {
+                cover: Some(self.download(&cover)?),
+                // Nice to have, so a failure here doesn't lose the cover.
+                artist_picture: picture.and_then(|url| self.download(&url).ok()),
+                searched_uploads: false,
+            });
         }
 
         // Where most small artists are.
-        let hits = ytdlp::search(&format!("{lead} {}", without_brackets(title)));
+        let hits = ytdlp::search(&search_words(title, artist));
         let searched_uploads = hits.is_ok();
         if let Ok(hits) = hits {
             for picture in matches(title, artist, length, &hits) {
@@ -167,7 +151,76 @@ impl Client {
             }
         }
 
+        let cover = match self.on_itunes(title, artist)? {
+            Some(url) => Some(self.download(&url)?),
+            None => None,
+        };
+        Ok(Found {
+            cover,
+            artist_picture: None,
+            searched_uploads,
+        })
+    }
+
+    /// Where a song's cover is, for showing it without downloading it. `fits` tells whether a
+    /// picture is the one the user knows. If none is, it is still better than nothing.
+    ///
+    /// `source` is the upload the song was downloaded from.
+    pub fn cover_address(
+        &mut self,
+        (title, artist): (&str, &str),
+        length: Option<Duration>,
+        source: Option<&str>,
+        fits: impl Fn(Vec<u8>) -> bool,
+    ) -> Result<Option<String>> {
+        let mut first = None;
+        let mut check = |client: &Self, url: String| {
+            let found = client.download(&url).is_ok_and(&fits);
+            first.get_or_insert_with(|| url.clone());
+            found.then_some(url)
+        };
+        if let Some((url, _)) = self.on_deezer(title, artist)? {
+            if let Some(url) = check(self, url) {
+                return Ok(Some(url));
+            }
+        }
+        let own = source.and_then(|source| ytdlp::picture_of(source).ok().flatten());
+        if let Some(url) = own.and_then(|url| check(self, url)) {
+            return Ok(Some(url));
+        }
+        let hits = ytdlp::search(&search_words(title, artist)).unwrap_or_default();
+        for url in matches(title, artist, length, &hits) {
+            if let Some(url) = check(self, url.into()) {
+                return Ok(Some(url));
+            }
+        }
+        if let Some(url) = self.on_itunes(title, artist)? {
+            if let Some(url) = check(self, url) {
+                return Ok(Some(url));
+            }
+        }
+        Ok(first)
+    }
+
+    /// The addresses of the cover and the first artist's picture.
+    fn on_deezer(&mut self, title: &str, artist: &str) -> Result<Option<(String, Option<String>)>> {
+        pause(&mut self.last_deezer, DEEZER_PAUSE);
+        let query = search_words(title, artist);
+        let reply: DeezerReply = self.ask(&self.deezer, &[("q", &query), ("limit", "15")])?;
+        let mut songs = reply.data.into_iter();
+        let song = songs.find(|song| is_same(title, artist, &song.title, &song.artist.name));
+        Ok(song.and_then(|song| {
+            // Without a picture, Deezer links to a blank one that has no ID in its address.
+            let real = |url: &String| !url.contains("/artist//") && !url.contains("/cover//");
+            let belongs = plain(lead(artist)) == plain(&song.artist.name);
+            let picture = song.artist.picture_xl.filter(real).filter(|_| belongs);
+            Some((song.album.cover_xl.filter(real)?, picture))
+        }))
+    }
+
+    fn on_itunes(&mut self, title: &str, artist: &str) -> Result<Option<String>> {
         pause(&mut self.last_itunes, ITUNES_PAUSE);
+        let query = search_words(title, artist);
         let fields = [
             ("term", query.as_str()),
             ("entity", "song"),
@@ -178,16 +231,8 @@ impl Client {
             is_same(title, artist, &song.track_name?, &song.artist_name?)
                 .then_some(song.artwork_url100)?
         });
-        let cover = match artwork {
-            // The address holds the size, and bigger ones work too.
-            Some(url) => Some(self.download(&url.replace("100x100", "600x600"))?),
-            None => None,
-        };
-        Ok(Found {
-            cover,
-            artist_picture: None,
-            searched_uploads,
-        })
+        // The address holds the size, and bigger ones work too.
+        Ok(artwork.map(|url| url.replace("100x100", "600x600")))
     }
 
     fn ask<T: for<'de> Deserialize<'de>>(&self, url: &str, query: &[(&str, &str)]) -> Result<T> {
@@ -267,6 +312,10 @@ impl Library {
 pub fn same_song(title: &str, artist: &str, other_title: &str, other_artist: &str) -> Option<bool> {
     is_same(title, artist, other_title, other_artist)
         .then(|| letters(title) == letters(other_title))
+}
+
+fn search_words(title: &str, artist: &str) -> String {
+    format!("{} {}", without_brackets(title), lead(artist))
 }
 
 /// Waits until `gap` has passed since the last request to the same place.
@@ -435,6 +484,28 @@ pub(crate) mod tests {
         let found = client.look_up("angel", "wifiskeleton, aeter", None)?;
         assert_eq!(found.cover.as_deref(), Some(&b"cover"[..]));
         assert_eq!(found.artist_picture.as_deref(), Some(&b"face"[..]));
+        Ok(())
+    }
+
+    #[test]
+    fn prefers_the_cover_the_user_knows() -> Result<()> {
+        let songs = r#"{"results":[{"trackName":"angel","artistName":"wifiskeleton",
+            "artworkUrl100":"HOST/art/100x100bb.jpg"}]}"#;
+        let host = server(vec![
+            ("/deezer", DEEZER_SONGS.into()),
+            ("/cover", "official".into()),
+            ("/itunes", songs.into()),
+            ("/art/600x600bb.jpg", "known".into()),
+        ]);
+        let mut client = Client::with_servers(&format!("{host}/deezer"), &format!("{host}/itunes"));
+        let song = ("angel", "wifiskeleton");
+        let mut look = |known: &'static [u8]| {
+            let found = client.cover_address(song, None, None, |picture| picture == known);
+            found.map(|url| url.map(|url| url.replace(&host, "")))
+        };
+        assert_eq!(look(b"official")?.as_deref(), Some("/cover"));
+        assert_eq!(look(b"known")?.as_deref(), Some("/art/600x600bb.jpg"));
+        assert_eq!(look(b"neither")?.as_deref(), Some("/cover"));
         Ok(())
     }
 

@@ -91,6 +91,18 @@ fn fill(picture: &RgbImage, width: u32, height: u32) -> RgbImage {
     imageops::resize(&crop.to_image(), width, height, FilterType::Triangle)
 }
 
+/// The average colour of the whole background.
+pub fn average(backdrop: &RgbImage) -> Rgb {
+    let mut sum = [0u64; 3];
+    for pixel in backdrop.pixels() {
+        for i in 0..3 {
+            sum[i] += pixel.0[i] as u64;
+        }
+    }
+    let pixels = (backdrop.width() as u64 * backdrop.height() as u64).max(1);
+    Rgb(sum.map(|c| (c / pixels) as u8))
+}
+
 /// The average colour along the top, for the title bar to blend into.
 pub fn top_edge(backdrop: &RgbImage) -> Rgb {
     let mut sum = [0u64; 3];

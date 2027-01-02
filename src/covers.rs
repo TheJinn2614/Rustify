@@ -69,6 +69,7 @@ pub struct Backdrop {
     pub picture: SharedPixelBuffer<Rgb8Pixel>,
     pub accent: Option<Rgb>,
     pub top: Rgb,
+    pub average: Rgb,
 }
 
 pub enum Done {
@@ -340,6 +341,7 @@ impl Worker {
             picture: to_buffer(&painted),
             accent,
             top: backdrop::top_edge(&painted),
+            average: backdrop::average(&painted),
         }
     }
 
@@ -575,6 +577,14 @@ fn look_alike(a: &RgbImage, b: &RgbImage) -> bool {
         .map(|(a, b)| a.abs_diff(*b) as u32)
         .sum();
     apart / (a.as_raw().len() as u32) < 14
+}
+
+/// Whether a downloaded picture is the same cover as the one in this file.
+pub fn is_same(file: &Path, picture: Vec<u8>) -> bool {
+    let known = ImageReader::open(file).ok().and_then(decode);
+    let picture = decode(ImageReader::new(std::io::Cursor::new(picture)));
+    let both = known.zip(picture);
+    both.is_some_and(|(known, picture)| look_alike(&square(known), &square(picture)))
 }
 
 /// Writes a cover, or an empty file to remember that there is none.

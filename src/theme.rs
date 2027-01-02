@@ -104,6 +104,9 @@ pub struct Theme {
     pub panel: Rgb,
     pub text: Rgb,
     pub accent: Rgb,
+    /// Takes all its colours from the cover of the song that is playing.
+    #[serde(default)]
+    pub from_song: bool,
     #[serde(default)]
     pub look: Look,
 }
@@ -132,11 +135,34 @@ pub fn built_in() -> Vec<(String, Theme)> {
             panel: rgb(panel),
             text: rgb(text),
             accent: rgb(accent),
+            from_song: false,
             look,
         };
         (name.to_lowercase(), theme)
     };
     let look = Look::default();
+    // What shows before the first song, and the accent for covers without a colour.
+    let (id, clear) = theme(
+        "Clear glass",
+        ["#33406b", "#6b4f86", "#8a5a66"],
+        "#101018",
+        "#ffffff",
+        "#eceaf4",
+        Look {
+            transparency: 0.84,
+            glass_blur: 0.75,
+            background_blur: 0.5,
+            brightness: 0.45,
+            saturation: 0.72,
+            strength: 1.0,
+            rounding: 0.68,
+            ..look
+        },
+    );
+    let clear = Theme {
+        from_song: true,
+        ..clear
+    };
     vec![
         theme(
             "Crystal",
@@ -146,6 +172,7 @@ pub fn built_in() -> Vec<(String, Theme)> {
             "#a9a4ff",
             look,
         ),
+        (id, clear),
         theme(
             "Midnight",
             ["#0d0d14", "#12121c", "#08080c"],
@@ -359,6 +386,7 @@ fn from_spicetify(text: &str, name: &str) -> Result<Theme> {
         panel: side,
         text,
         accent,
+        from_song: false,
         look: Look {
             strength: 0.2,
             song_accent: false,
@@ -390,6 +418,7 @@ mod tests {
     fn names_cannot_escape_the_folder() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let theme = Theme {
+            from_song: true,
             name: r"..\..\evil/x".into(),
             ..built_in()[0].1.clone()
         };

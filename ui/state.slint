@@ -56,6 +56,16 @@ export struct LyricLine {
     kind: LineKind,
 }
 
+export enum Loudness { quiet, normal, loud }
+export enum DiscordLine { song, artist, app }
+
+export struct EqPreset {
+    name: string,
+    /// Made by the user.
+    own: bool,
+    selected: bool,
+}
+
 /// Something with a cover that opens or plays: an album, an artist or a song.
 export struct Card {
     key: string,
@@ -340,6 +350,46 @@ export global App {
     /// They are wrong, so this song shows none.
     callback refuse-lyrics();
     callback look-up-lyrics();
+
+    // Sound
+    in-out property <bool> sound-open;
+    in-out property <bool> even-volume;
+    in-out property <Loudness> loudness;
+    /// How far measuring the library is, while it is going on.
+    in property <string> measured;
+    /// Seconds.
+    in-out property <int> crossfade;
+    in-out property <bool> keep-albums;
+    callback sound-changed();
+
+    in-out property <bool> equalizer;
+    /// Decibels, and where each band is from 0 to 1.
+    in property <[float]> eq-points;
+    in property <[float]> eq-places;
+    in property <string> eq-curve;
+    in property <[EqPreset]> eq-presets;
+    /// The name of the list that is playing, if it can have a sound of its own, and whether it has.
+    in property <string> eq-list;
+    in property <bool> eq-list-own;
+    callback move-band(band: int, decibels: float);
+    callback pick-preset(name: string, own: bool);
+    callback save-preset();
+    callback delete-preset(name: string);
+    callback toggle-own-sound();
+
+    /// Minutes, -1 for the end of the song, or 0 while it is off.
+    in property <int> sleep-choice;
+    /// Such as "in 12 min".
+    in property <string> sleep-left;
+    callback set-sleep(minutes: int);
+
+    // Discord
+    in-out property <bool> discord;
+    in property <string> discord-state;
+    in-out property <DiscordLine> discord-line;
+    in-out property <bool> discord-hide;
+    in-out property <bool> discord-keep;
+    callback discord-changed();
 
     // Newer versions
     in-out property <bool> find-updates: true;
