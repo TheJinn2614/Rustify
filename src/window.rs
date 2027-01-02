@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, GetCursorPos,
     GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, MessageBoxW, PostMessageW,
     RegisterClassW, SetForegroundWindow, MB_ICONERROR, MB_OK, SW_SHOWNORMAL, WINDOW_EX_STYLE,
-    WM_APP, WNDCLASSW, WS_OVERLAPPED,
+    WM_APP, WM_CLOSE, WM_ENDSESSION, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::theme::Rgb;
@@ -33,6 +33,7 @@ const CONTROL_CLASS: PCWSTR = w!("RustifyControl");
 const WM_SHOW_APP: u32 = WM_APP + 1;
 
 static ON_SHOW: OnceLock<fn()> = OnceLock::new();
+static ON_QUIT: OnceLock<fn()> = OnceLock::new();
 
 /// Makes Windows show "Rustify" and its icon in places like the media controls.
 pub fn name_process() {
@@ -63,8 +64,9 @@ fn running_app() -> Option<HWND> {
 
 /// Creates a hidden window that outlives the visible one, for other copies of the app to find
 /// and for the media controls to belong to.
-pub fn create_control(on_show: fn()) -> Result<HWND> {
+pub fn create_control(on_show: fn(), on_quit: fn()) -> Result<HWND> {
     let _ = ON_SHOW.set(on_show);
+    let _ = ON_QUIT.set(on_quit);
     unsafe {
         let module = GetModuleHandleW(None)?;
         let class = WNDCLASSW {
@@ -101,6 +103,14 @@ extern "system" fn handle_message(
     if message == WM_SHOW_APP {
         if let Some(on_show) = ON_SHOW.get() {
             on_show();
+        }
+        return LRESULT(0);
+    }
+    // How Windows and installers ask programs without a console to go. The visible window only
+    // hears about its own X, and may not even exist.
+    if message == WM_CLOSE || message == WM_ENDSESSION && wparam.0 != 0 {
+        if let Some(on_quit) = ON_QUIT.get() {
+            on_quit();
         }
         return LRESULT(0);
     }

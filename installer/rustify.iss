@@ -23,6 +23,8 @@ DefaultDirName={localappdata}\Programs\Rustify
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
+; Done below instead, because Rustify before 0.7.1 doesn't listen to this.
+CloseApplications=no
 MinVersion=10.0
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -51,6 +53,36 @@ Name: "{userdesktop}\Rustify"; Filename: "{app}\rustify.exe"; Comment: "Music pl
 Filename: "{app}\rustify.exe"; Description: "Open Rustify"; Flags: nowait postinstall skipifsilent
 
 [Code]
+{ Asks Rustify to close, so it can save, and insists only if it doesn't. }
+procedure CloseRustify;
+var
+  Attempt, Code: Integer;
+  Tool: String;
+begin
+  Tool := ExpandConstant('{sys}\taskkill.exe');
+  for Attempt := 1 to 10 do
+  begin
+    { 128 means that it isn't running. }
+    if not Exec(Tool, '/IM rustify.exe', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code = 128) then
+      Exit;
+    Sleep(500);
+  end;
+  Exec(Tool, '/F /IM rustify.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(500);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  CloseRustify;
+  Result := '';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  CloseRustify;
+  Result := True;
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Data: String;

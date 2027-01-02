@@ -45,6 +45,8 @@ const PLAYED_AFTER: Duration = Duration::from_secs(20);
 const FADED_OUT: Duration = Duration::from_secs(2);
 /// How long after something big the RAM it used is given back.
 const CALM: Duration = Duration::from_secs(6);
+/// How long ending normally may take.
+const QUIT_LIMIT: Duration = Duration::from_secs(3);
 const TOAST_TIME: Duration = Duration::from_secs(4);
 
 thread_local! {
@@ -63,6 +65,28 @@ fn with_app(action: impl FnOnce(&mut App)) {
 /// The same, from any thread.
 fn send_to_app(action: impl FnOnce(&mut App) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || with_app(action));
+}
+
+/// Saves everything and ends the program.
+///
+/// An installer that wants it gone closes all of its windows at once, even the hidden one that
+/// passes on the request to quit. The program then went on without a window, so it makes sure.
+fn quit() {
+    APP.with(|app| {
+        if let Some(app) = app
+            .try_borrow_mut()
+            .ok()
+            .as_deref_mut()
+            .and_then(Option::as_mut)
+        {
+            app.save();
+        }
+    });
+    let _ = slint::quit_event_loop();
+    std::thread::spawn(|| {
+        std::thread::sleep(QUIT_LIMIT);
+        std::process::exit(0);
+    });
 }
 
 pub fn run() -> Result<()> {
@@ -583,7 +607,7 @@ impl App {
             let mut stay = false;
             with_app(|app| stay = app.settings.close_to_tray && app.tray.is_some());
             if !stay {
-                let _ = slint::quit_event_loop();
+                quit();
             }
             CloseRequestResponse::HideWindow
         });
@@ -1265,19 +1289,20 @@ impl App {
     // ---- Media keys ----
 
     fn start_media_controls(&mut self) {
-        let controls = window::create_control(|| with_app(App::come_forward)).and_then(|control| {
-            MediaControls::new(control, |request| {
-                send_to_app(move |app| {
-                    app.player.send(match request {
-                        Request::Play => Command::SetPaused(false),
-                        Request::Pause => Command::SetPaused(true),
-                        Request::Next => Command::Next,
-                        Request::Previous => Command::Previous,
-                        Request::SeekTo(position) => Command::SeekTo(position),
+        let controls =
+            window::create_control(|| with_app(App::come_forward), quit).and_then(|control| {
+                MediaControls::new(control, |request| {
+                    send_to_app(move |app| {
+                        app.player.send(match request {
+                            Request::Play => Command::SetPaused(false),
+                            Request::Pause => Command::SetPaused(true),
+                            Request::Next => Command::Next,
+                            Request::Previous => Command::Previous,
+                            Request::SeekTo(position) => Command::SeekTo(position),
+                        })
                     })
                 })
-            })
-        });
+            });
         self.media = controls.ok();
     }
 
@@ -2080,7 +2105,7 @@ impl App {
             tray.on_toggle_play(|| with_app(|app| app.player.send(Command::TogglePause)));
             tray.on_next(|| with_app(|app| app.player.send(Command::Next)));
             tray.on_quit(|| {
-                let _ = slint::quit_event_loop();
+                quit();
             });
             tray.show()?;
             Ok(tray)

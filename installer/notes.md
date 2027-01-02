@@ -1,4 +1,4 @@
-Lyrics are here, and they move with the song.
+Lyrics are here, and they move with the song. Compared to 0.7.0, this one fixes the setup file, which couldn't close Rustify while it was open.
 
 **To install or update,** download `Rustify-Setup.exe` below and run it. Your playlists and settings stay. Windows may warn about it because it isn't signed. Choose *More info*, then *Run anyway*. It needs 64-bit Windows 10 or 11.
 
